@@ -123,7 +123,15 @@ function apOcrRun() {
   var t0 = Date.now();
   var cfg = getConfig();
   var apiKey = cfg && cfg.GEMINI_API_KEY;
-  if (!apiKey) { Logger.log('ไม่พบ GEMINI_API_KEY ใน CONFIG'); return; }
+  // ตัวอ่าน: gemini (ค่าเริ่ม) | claude | auto = Gemini ก่อน ถ้าโควตา Gemini เต็มค่อยต่อด้วย Claude (ดู claude_ocr.js)
+  var mode = String(cfg.AP_OCR_ENGINE || 'gemini').toLowerCase().trim();
+  var eng = mode === 'claude' ? 'claude' : 'gemini';
+  var cKey = claudeKey_(), cModel = claudeModel_(cfg), cCap = claudeCap_(cfg);
+  if (eng === 'gemini' && !apiKey) {
+    if (mode === 'auto' && cKey) { eng = 'claude'; }
+    else { Logger.log('ไม่พบ GEMINI_API_KEY ใน CONFIG'); return; }
+  }
+  if (eng === 'claude' && !cKey) { Logger.log('AP_OCR_ENGINE=' + mode + ' แต่ยังไม่มี CLAUDE_API_KEY ใน Script properties'); return; }
 
   var models = gemModels_(), mi = 0;
   var q = apOcrSheet_(AP_OCR_QUEUE, H_AP_QUEUE);
@@ -134,12 +142,17 @@ function apOcrRun() {
   var rows = q.getRange(2, 1, q.getLastRow() - 1, H_AP_QUEUE.length).getValues();
   var doneThisRun = 0, errThisRun = 0, batches = 0, busy = false, capHit = false, noThink = false, tokRun = 0;
   var cap = Number(cfg.AP_OCR_DAILY_CAP) || AP_OCR_DAILY_CAP;
+  var stopMsg = '', cRun = { pages:0, inTok:0, outTok:0, usd:0 };
 
   while (true) {
-    var used = apOcrUsage_();
-    if (used.pages >= cap) { capHit = true; break; }     // ครบโควตาวันนี้ — ทำต่อพรุ่งนี้
+    var used = eng === 'claude' ? claudeUsage_() : apOcrUsage_();
+    var capE = eng === 'claude' ? cCap : cap;
+    if (used.pages >= capE) {     // ครบโควตาวันนี้ — ทำต่อพรุ่งนี้ (โหมด auto: Gemini เต็มแล้วต่อด้วย Claude)
+      if (eng === 'gemini' && mode === 'auto' && cKey) { eng = 'claude'; Logger.log('Gemini ครบโควตาวันนี้ → ใช้ Claude ต่อ'); continue; }
+      capHit = true; break;
+    }
     // เก็บงานที่ยังไม่ทำ ชุดละ AP_OCR_PARALLEL (ไม่เกินโควตาที่เหลือ)
-    var pick = [], room = Math.min(AP_OCR_PARALLEL, cap - used.pages);
+    var pick = [], room = Math.min(AP_OCR_PARALLEL, capE - used.pages);
     for (var i = 0; i < rows.length && pick.length < room; i++) {
       if (String(rows[i][2]) === 'รอ') { pick.push({ r:i + 2, id:rows[i][0], name:rows[i][1] }); }
     }
@@ -152,6 +165,7 @@ function apOcrRun() {
     var reqs = [];
     for (var j = 0; j < pick.length; j++) {
       var blob = DriveApp.getFileById(pick[j].id).getBlob();
+      if (eng === 'claude') { reqs.push(claudeOcrRequest_(blob, cModel, cKey)); continue; }
       reqs.push({
         url: 'https://generativelanguage.googleapis.com/v1beta/models/' + models[mi] + ':generateContent?key=' + apiKey,
         method:'post', contentType:'application/json', muteHttpExceptions:true,
@@ -168,25 +182,37 @@ function apOcrRun() {
     catch (e) { Logger.log('fetchAll ล้มเหลว: ' + e); break; }
 
     var stgAdd = [], now = new Date(), gone = false, thinkBad = false, tried = 0, tokBatch = 0;
+    var cIn = 0, cOut = 0;
     for (var k = 0; k < pick.length; k++) {
-      var code = resArr[k].getResponseCode();
-      // รุ่นถูกปลด → เปลี่ยนรุ่น · คิว/โควตาเต็ม → เก็บไว้รอบหน้า (ไม่นับว่าผิดพลาด)
-      if (code === 404) { gone = true; continue; }
-      if (code === 429 || code === 503) { busy = true; continue; }
-      if (code === 400 && gen.thinkingConfig && /thinking/i.test(resArr[k].getContentText())) { thinkBad = true; continue; }
-      tried++;
       var built = null, errMsg = '';
-      try {
-        if (code !== 200) { errMsg = 'HTTP ' + code + ' ' + resArr[k].getContentText().substring(0, 120); }
-        else {
-          var body = JSON.parse(resArr[k].getContentText());
-          tokBatch += (body.usageMetadata && body.usageMetadata.totalTokenCount) || 0;
-          var raw = body.candidates[0].content.parts[0].text;
-          var m = raw.match(/\{[\s\S]*\}/);
-          if (!m) { errMsg = 'ไม่พบ JSON ในคำตอบ'; }
-          else { built = apOcrStagingRow_(pick[k], JSON.parse(m[0]), sup); }
-        }
-      } catch (e2) { errMsg = String(e2).substring(0, 150); }
+      if (eng === 'claude') {
+        var cr = claudeOcrParse_(resArr[k]);
+        if (cr.stop) { stopMsg = cr.err; continue; }   // คีย์ผิด/เครดิตหมด → หยุดทั้งรอบ หน้ายังรอ
+        if (cr.busy) { busy = true; continue; }
+        tried++; cIn += cr.inTok; cOut += cr.outTok;
+        try {
+          if (cr.data) { built = apOcrStagingRow_(pick[k], cr.data, sup); built[20] = ('[Claude] ' + built[20]).trim(); }
+          else { errMsg = cr.err; }
+        } catch (e3) { errMsg = String(e3).substring(0, 150); }
+      } else {
+        var code = resArr[k].getResponseCode();
+        // รุ่นถูกปลด → เปลี่ยนรุ่น · คิว/โควตาเต็ม → เก็บไว้รอบหน้า (ไม่นับว่าผิดพลาด)
+        if (code === 404) { gone = true; continue; }
+        if (code === 429 || code === 503) { busy = true; continue; }
+        if (code === 400 && gen.thinkingConfig && /thinking/i.test(resArr[k].getContentText())) { thinkBad = true; continue; }
+        tried++;
+        try {
+          if (code !== 200) { errMsg = 'HTTP ' + code + ' ' + resArr[k].getContentText().substring(0, 120); }
+          else {
+            var body = JSON.parse(resArr[k].getContentText());
+            tokBatch += (body.usageMetadata && body.usageMetadata.totalTokenCount) || 0;
+            var raw = body.candidates[0].content.parts[0].text;
+            var m = raw.match(/\{[\s\S]*\}/);
+            if (!m) { errMsg = 'ไม่พบ JSON ในคำตอบ'; }
+            else { built = apOcrStagingRow_(pick[k], JSON.parse(m[0]), sup); }
+          }
+        } catch (e2) { errMsg = String(e2).substring(0, 150); }
+      }
 
       if (built) { stgAdd.push(built); q.getRange(pick[k].r, 3, 1, 3).setValues([['เสร็จ', now, '']]); doneThisRun++; }
       else       { q.getRange(pick[k].r, 3, 1, 3).setValues([['ผิดพลาด', now, errMsg]]); errThisRun++; }
@@ -198,7 +224,14 @@ function apOcrRun() {
       rg.setValues(stgAdd);
     }
     SpreadsheetApp.flush();
-    if (tried || tokBatch) { apOcrUsage_(tried, tokBatch); tokRun += tokBatch; }
+    if (eng === 'claude') {
+      if (tried || cIn || cOut) {
+        var usdB = claudeCost_(cModel, cIn, cOut);
+        claudeUsage_(tried, cIn, cOut, usdB);
+        cRun.pages += tried; cRun.inTok += cIn; cRun.outTok += cOut; cRun.usd += usdB;
+      }
+      if (stopMsg) { Logger.log('❌ Claude: ' + stopMsg); break; }
+    } else if (tried || tokBatch) { apOcrUsage_(tried, tokBatch); tokRun += tokBatch; }
     if (thinkBad) { noThink = true; Logger.log('รุ่นนี้ไม่รับการตั้งค่าคิดน้อย → ส่งใหม่แบบปกติ'); continue; }
     if (gone) {
       mi++;
@@ -206,7 +239,10 @@ function apOcrRun() {
       Logger.log('รุ่นเดิมถูกปลด → เปลี่ยนไปใช้ ' + models[mi]);
       continue;   // ชุดนี้ไม่นับ ส่งหน้าเดิมซ้ำด้วยรุ่นถัดไป
     }
-    if (busy) { Logger.log('Gemini คิวเต็ม (429/503) — พักไว้ทำต่อรอบหน้า'); break; }
+    if (busy) {
+      if (eng === 'gemini' && mode === 'auto' && cKey) { busy = false; eng = 'claude'; Logger.log('Gemini คิวเต็ม → ใช้ Claude ต่อ'); continue; }
+      Logger.log((eng === 'claude' ? 'Claude' : 'Gemini') + ' คิวเต็ม (429/503) — พักไว้ทำต่อรอบหน้า'); break;
+    }
     batches++;
     if (AP_OCR_MAX_BATCHES && batches >= AP_OCR_MAX_BATCHES) { break; }   // โหมดทดลอง
   }
@@ -217,17 +253,23 @@ function apOcrRun() {
   var secs = Math.round((Date.now() - t0) / 1000);
   var u = apOcrUsage_();
   Logger.log('รอบนี้: สำเร็จ ' + doneThisRun + ' · ผิดพลาด ' + errThisRun + ' · ' + batches + ' ชุด · ' + secs + ' วิ · เหลืออีก ' + left
-             + '\ntoken รอบนี้ ' + tokRun + ' · วันนี้ใช้ไป ' + u.pages + '/' + cap + ' หน้า ' + u.tokens + ' token');
+             + '\nGemini token รอบนี้ ' + tokRun + ' · วันนี้ใช้ไป ' + u.pages + '/' + cap + ' หน้า ' + u.tokens + ' token');
+  if (cRun.pages || mode !== 'gemini') {
+    var cu = claudeUsage_();
+    Logger.log('Claude รอบนี้ ' + cRun.pages + ' หน้า ≈ $' + cRun.usd.toFixed(4) + ' · วันนี้ ' + cu.pages + '/' + cCap + ' หน้า ≈ $' + Number(cu.usd || 0).toFixed(4));
+  }
 
   apOcrClearTriggers_();
-  if (left > 0 && !AP_OCR_MAX_BATCHES && mi < models.length) {
+  if (stopMsg) {
+    Logger.log('หยุดทำต่ออัตโนมัติ — แก้ปัญหา Claude ก่อนแล้วรัน apOcrRun() ใหม่');
+  } else if (left > 0 && !AP_OCR_MAX_BATCHES && mi < models.length) {
     if (capHit) {   // ครบโควตาวันนี้ → พรุ่งนี้ตี 2
       var t = new Date(); t.setDate(t.getDate() + 1); t.setHours(2, 0, 0, 0);
       ScriptApp.newTrigger('apOcrContinue').timeBased().at(t).create();
-      Logger.log('ครบโควตาวันนี้ ' + cap + ' หน้า — ทำต่อเองพรุ่งนี้ 02:00 (เหลือ ' + left + ' หน้า)');
-    } else if (busy) {   // Gemini บอกโควตา/คิวเต็ม → พัก 1 ชม.
+      Logger.log('ครบโควตา' + (eng === 'claude' ? ' Claude ' + cCap : ' Gemini ' + cap) + ' หน้าวันนี้ — ทำต่อเองพรุ่งนี้ 02:00 (เหลือ ' + left + ' หน้า)');
+    } else if (busy) {   // บอกโควตา/คิวเต็ม → พัก 1 ชม.
       ScriptApp.newTrigger('apOcrContinue').timeBased().after(60 * 60 * 1000).create();
-      Logger.log('Gemini โควตา/คิวเต็ม — พัก 1 ชั่วโมงแล้วทำต่อเอง (เหลือ ' + left + ' หน้า)');
+      Logger.log((eng === 'claude' ? 'Claude' : 'Gemini') + ' โควตา/คิวเต็ม — พัก 1 ชั่วโมงแล้วทำต่อเอง (เหลือ ' + left + ' หน้า)');
     } else {
       ScriptApp.newTrigger('apOcrContinue').timeBased().after(60 * 1000).create();
       Logger.log('ตั้งเวลาทำต่ออัตโนมัติอีก 1 นาที (เหลือ ' + left + ' หน้า) — ปิดหน้าต่างได้เลย');
@@ -394,6 +436,9 @@ function apOcrStatus() {
   out.push(running ? 'กำลังทำต่ออัตโนมัติอยู่' : 'ไม่มีงานค้างทำต่อ');
   var u = apOcrUsage_(), cfg = getConfig();
   out.push('Gemini วันนี้: ' + u.pages + '/' + (Number(cfg.AP_OCR_DAILY_CAP) || AP_OCR_DAILY_CAP) + ' หน้า · ' + u.tokens + ' token');
+  var cu = claudeUsage_();
+  out.push('Claude วันนี้: ' + cu.pages + '/' + claudeCap_(cfg) + ' หน้า ≈ $' + Number(cu.usd || 0).toFixed(4)
+           + ' · ตัวอ่าน AP_OCR_ENGINE = ' + (cfg.AP_OCR_ENGINE || 'gemini'));
   Logger.log(out.join('\n'));
   return out.join('\n');
 }

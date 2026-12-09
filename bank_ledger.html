@@ -207,7 +207,8 @@ function renderAnchorPick(){
   var bank=document.getElementById('stBank').value;
   var acct=_accts.filter(function(a){return a.code===bank;})[0]||{};
   document.getElementById('stAcctNo').textContent=(acct.full||'')+' · '+(acct.type||'');
-  var asc=_anchors.filter(function(a){return a.bank===bank;}).sort(function(a,b){return a.date<b.date?-1:1;});
+  // ล่าสุดอยู่บนสุด (และเป็นค่าเริ่ม) — ไม่ต้องเลื่อนหายอดเดือนล่าสุด
+  var asc=_anchors.filter(function(a){return a.bank===bank;}).sort(function(a,b){return a.date<b.date?1:-1;});
   document.getElementById('stOpenDate').innerHTML=asc.map(function(a){ return '<option value="'+a.date+'">'+a.date+' (฿'+nf(a.balance)+')</option>'; }).join('');
   document.getElementById('stNoAnchor').innerHTML = asc.length ? '' : '⚠️ ยังไม่มียอดยกมา — ตั้งได้ที่หน้า <b>ตรวจสอบ/ปรับปรุงบัญชี</b>';
 }
@@ -230,10 +231,16 @@ function renderStatement(r){
     +'<div class="kpi" style="flex:1;min-width:150px"><div class="kk">ยอดคงเหลือ '+r.toDate+'</div><div class="kv num" style="color:'+(r.close<0?'var(--red)':'var(--green)')+'">฿'+nf(r.close)+'</div></div>'
     +'<div class="kpi" style="flex:1;min-width:150px"><div class="kk">จำนวนรายการ</div><div class="kv num">'+r.count+'</div></div></div>';
   h+='<div style="overflow-x:auto"><table><tr><th>วันที่</th><th>หมวด</th><th style="width:30%">รายละเอียด</th><th class="r">ถอน</th><th class="r">ฝาก</th><th class="r">คงเหลือ</th></tr>';
-  // แถวยอดยกมา
-  h+='<tr style="background:var(--paper-2)"><td class="num">'+r.open.date+'</td><td colspan="4" class="muted">ยอดยกมา (B/F)</td>'
-    +'<td class="r num" style="font-weight:700;color:'+(r.open.balance<0?'var(--red)':'var(--ink)')+'">'+nf(r.open.balance)+'</td></tr>';
-  r.rows.forEach(function(t){
+  // แสดงล่าสุดก่อน (คงเหลือแต่ละแถวยังคิดตามลำดับเวลาจริงจาก server) · คั่นหัวเดือน · ยอดยกมาอยู่ท้ายสุด
+  var TH_M=['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
+  var lastYm='';
+  r.rows.slice().reverse().forEach(function(t){
+    var ym=String(t.date).slice(0,7);
+    if(ym!==lastYm){
+      lastYm=ym;
+      var mi=Number(ym.slice(5,7))-1, yy=Number(ym.slice(0,4))+543;
+      h+='<tr><td colspan="6" style="background:var(--paper-2);font-weight:700;font-size:12.5px;padding:6px 10px">📅 '+(TH_M[mi]||ym)+' '+yy+'</td></tr>';
+    }
     h+='<tr>'
       +'<td class="num">'+t.date+'</td>'
       +'<td><span class="pill '+(t.cat||'')+'">'+(CATS[t.cat]||t.cat||'—')+'</span></td>'
@@ -242,6 +249,9 @@ function renderStatement(r){
       +'<td class="r num" style="color:var(--green)">'+(t.dir==='IN'?nf(t.amount):'')+'</td>'
       +'<td class="r num" style="font-weight:700;color:'+(t.running<0?'var(--red)':'var(--ink)')+'">'+nf(t.running)+'</td></tr>';
   });
+  // แถวยอดยกมา (เก่าสุด อยู่ล่างสุด)
+  h+='<tr style="background:var(--paper-2)"><td class="num">'+r.open.date+'</td><td colspan="4" class="muted">ยอดยกมา (B/F)</td>'
+    +'<td class="r num" style="font-weight:700;color:'+(r.open.balance<0?'var(--red)':'var(--ink)')+'">'+nf(r.open.balance)+'</td></tr>';
   h+='</table></div>';
   if(!r.rows.length) h+='<div class="loading" style="padding:18px">ไม่มีรายการเคลื่อนไหวในช่วงนี้ (ยอดคงเหลือ = ยอดยกมา)</div>';
   // เทียบกับ statement จริง — ทำตอนสิ้นเดือนเมื่อได้ยอดปิดจริงจากธนาคาร
