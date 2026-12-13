@@ -648,11 +648,13 @@ function doPost(e) {
       .setMimeType(ContentService.MimeType.JSON);
   }
 
-  // ── (2) LINE webhook (เดิม) ──
+  // ── (2) LINE webhook — พนักงานส่งรูปใบส่งของ → ร่างรับสินค้า (line_receive.js) ──
   try {
-    var event = body.events[0];
-    Logger.log(JSON.stringify(event.source));
-  } catch(err3) {}
+    if (body.events && body.events.length) {
+      Logger.log(JSON.stringify(body.events[0].source));
+      lineWebhook_(body);
+    }
+  } catch(err3) { Logger.log('LINE webhook: ' + err3); }
   return ContentService.createTextOutput('OK');
 }
 

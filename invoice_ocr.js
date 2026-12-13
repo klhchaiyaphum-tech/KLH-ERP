@@ -436,6 +436,11 @@ function saveInvoice(d) {
   try {
     var lock = LockService.getScriptLock();
     lock.waitLock(15000);
+    // มาจากร่าง LINE → กันกดบันทึกซ้ำ (ซ้ำ = เจ้าหนี้/สต๊อกเบิ้ล)
+    if (d.lineDraftId) {
+      var lineErr = lineRecvCheckSavable_(d.lineDraftId);
+      if (lineErr) { lock.releaseLock(); return { ok: false, msg: lineErr }; }
+    }
     var ss       = SpreadsheetApp.openById(SHEET_ID);
     var hdrSheet = ss.getSheetByName(SH_INV_H);
     var dtlSheet = ss.getSheetByName(SH_INV_D);
@@ -494,13 +499,16 @@ function saveInvoice(d) {
         recvNo: d.recvNo, entity: d.entity || '', whId: d.whId || 'W1',
         supplierName: d.supplierName || '',
         items: (d.items || []).map(function(it) {
+          // costPerUnit = ทุนจริงหลังเฉลี่ยของแถม (หน้า OCR คำนวณให้) — เดิมใช้ unitPrice ทำให้ทุนสูงเกินเมื่อมีของแถม
           return { barcode: it.barcode || '', productName: it.productName || '',
                    buyQty: Number(it.qty) || 0, freeQty: 0,
-                   unit: it.unit || 'ชิ้น', unitPrice: Number(it.unitPrice) || 0 };
+                   unit: it.unit || 'ชิ้น', unitPrice: Number(it.unitPrice) || 0,
+                   costPerUnit: Number(it.costPerUnit) || 0 };
         })
       });
     } catch(e2) { wms = { ok: false, msg: e2.message }; }
 
+    if (d.lineDraftId) lineRecvMarkSaved_(d.lineDraftId, d.recvNo);
     lock.releaseLock();
     return { ok: true, recvNo: d.recvNo, wms: wms };
   } catch(e) {
@@ -822,7 +830,9 @@ function getProductCurrent(barcode) {
       wholesalePrice:p.wholesale_price,  // U
       retailPrice:   p.retail_price,     // W
       taxEntity:     p.tax_entity,       // AD
-      supCode:       p.supCode           // G
+      supCode:       p.supCode,          // G
+      packMult:      p.packMult,         // E  ตัวคูณ ลัง→ชิ้น (โมดอลต้นทุนใช้หารราคายกลัง · เดิมไม่ส่งมา = หาร 1 เสมอ)
+      packUnit:      p.packUnit          // F  หน่วยใหญ่
     };
   } catch(e) { return null; }
 }

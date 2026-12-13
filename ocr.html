@@ -244,6 +244,12 @@ input:focus, select:focus, textarea:focus{border-color:#F6704C !important;box-sh
       </div>
     </div>
   </div>
+
+  <!-- ใบส่งของที่พนักงานถ่ายส่งเข้า LINE OA (line_receive.js) — รอคนตรวจแล้วกดบันทึก -->
+  <div class="card" id="lineDraftBox" style="max-width:560px;margin:14px auto 0;display:none">
+    <div class="card-hdr" style="background:#06C755;color:#fff"><i class="bi bi-line"></i> ใบส่งของจาก LINE รอตรวจ (<span id="lineDraftCount">0</span>)</div>
+    <div id="lineDraftList" style="padding:6px 0"></div>
+  </div>
 </div>
 
 <!-- ====== PANEL 2: Verify ====== -->
@@ -291,7 +297,7 @@ input:focus, select:focus, textarea:focus{border-color:#F6704C !important;box-sh
           </div>
           <div class="form-group">
             <label>กิจการ</label>
-            <input type="text" id="fEntity" readonly style="background:#f5f5f5">
+            <input type="text" id="fEntity" readonly style="background:#f5f5f5;cursor:pointer" onclick="pickEntity()">
           </div>
         </div>
         <div class="form-row">
@@ -623,14 +629,18 @@ window.onload = function() {
       var shops = (res && res.entities && res.entities.length) ? res.entities : [];
       if (!shops.length) shops = ['หจก. เค แอล เอช','กวงล่งเฮง','อึ้งกวงล่งเฮง','วิศาลศักดิ์','เอี่ยมเช็ง'];
       shops.forEach(function(s) { if(s) sel.add(new Option(s,s)); });
+      _entities = shops.filter(function(s){ return !!s; });
+      lineDraftCheckUrl();
     })
     .withFailureHandler(function() {
       document.getElementById('loadingOverlay').style.display = 'none';
       var sel = document.getElementById('uploadEntity');
-      ['หจก. เค แอล เอช','กวงล่งเฮง','อึ้งกวงล่งเฮง','วิศาลศักดิ์','เอี่ยมเช็ง']
-        .forEach(function(s){ sel.add(new Option(s,s)); });
+      _entities = ['หจก. เค แอล เอช','กวงล่งเฮง','อึ้งกวงล่งเฮง','วิศาลศักดิ์','เอี่ยมเช็ง'];
+      _entities.forEach(function(s){ sel.add(new Option(s,s)); });
+      lineDraftCheckUrl();
     })
     .getOcrPageData();
+  loadLineDrafts();
   // get exec URL for back button
   google.script.run
     .withSuccessHandler(function(u) { _execUrl = u || ''; })
@@ -964,16 +974,16 @@ function addItemRow(data) {
   tr.innerHTML =
     '<td style="color:#aaa;font-size:.75rem;text-align:center">' + n + '</td>'
     + '<td>'
-    +   '<input class="item-input" placeholder="ชื่อสินค้า (OCR)" value="' + (d.name||'') + '" style="width:100%">'
+    +   '<input class="item-input" placeholder="ชื่อสินค้า (OCR)" value="' + escH(d.name||'') + '" style="width:100%">'
     +   '<div class="prod-match-box" id="pmatch-' + n + '">'
     +     '<button type="button" class="btn-find-prod" onclick="findProduct(' + n + ')"><i class="bi bi-search"></i> หาใน KLH DATA</button>'
     +     '<span class="prod-matched" id="pmatch-lbl-' + n + '"></span>'
     +   '</div>'
     + '</td>'
-    + '<td><input class="item-input" placeholder="ITEM-" id="pcode-' + n + '" value="' + (d.barcode||'') + '" style="width:85px" oninput="calcFocRow(' + n + ')"></td>'
+    + '<td><input class="item-input" placeholder="ITEM-" id="pcode-' + n + '" value="' + escH(d.barcode||'') + '" style="width:85px" oninput="calcFocRow(' + n + ')"></td>'
     + '<td><input class="item-input" type="number" id="pbuy-' + n + '" value="' + (d.qty||1) + '" min="0" step="1" style="text-align:right;width:52px" oninput="calcFocRow(' + n + ')"></td>'
     + '<td><input class="item-input" type="number" id="pfree-' + n + '" value="' + (d.free||0) + '" min="0" step="1" style="text-align:right;width:42px" oninput="calcFocRow(' + n + ')"></td>'
-    + '<td><input class="item-input" id="punit-' + n + '" value="' + (d.unit||'') + '" style="width:50px" placeholder="หน่วย"></td>'
+    + '<td><input class="item-input" id="punit-' + n + '" value="' + escH(d.unit||'') + '" style="width:50px" placeholder="หน่วย"></td>'
     + '<td><input class="item-input" type="number" id="pprice-' + n + '" value="' + (d.price||0) + '" min="0" step="0.01" style="text-align:right;width:76px" oninput="calcFocRow(' + n + ')"></td>'
     + '<td class="r" id="pcost-' + n + '" style="font-weight:600;color:#B71C1C">—</td>'
     + '<td class="r" id="ptot-' + n + '" style="font-weight:600">0.00</td>'
@@ -1089,7 +1099,9 @@ function showProductPicker(n, results, ocrCode, ocrName) {
 // ใส่สินค้าลงแถว (ใช้ทั้งกดเลือกเอง และ 🧠 จับให้อัตโนมัติ)
 function applyProductToRow(n, p, fromAlias) {
   document.getElementById('pcode-' + n).value = p.barcode;
-  if (p.packUnit) document.getElementById('punit-' + n).value = p.packUnit;
+  // หน่วยตามบิลสำคัญ (ลัง → คลังคูณตัวคูณ · ชิ้น → ไม่คูณ) — เติมหน่วยใหญ่เฉพาะตอนช่องหน่วยว่าง
+  var uEl = document.getElementById('punit-' + n);
+  if (p.packUnit && !uEl.value.trim()) uEl.value = p.packUnit;
   var nameInput = document.querySelector('#row-' + n + ' .item-input');
   if (nameInput) nameInput.value = p.name;
   if ((p.buyPrice||0) > 0 && !(parseFloat(document.getElementById('pprice-'+n).value) > 0)) {
@@ -1220,14 +1232,34 @@ function doSave() {
     fileUrl:      _fileUrl,
     note:         note,
     items:        items,
-    skipWms:      document.getElementById('fSkipWms') ? document.getElementById('fSkipWms').checked : false
+    skipWms:      document.getElementById('fSkipWms') ? document.getElementById('fSkipWms').checked : false,
+    lineDraftId:  _lineDraftId || ''
   };
 
+  // ร่างจาก LINE: เตือนก่อนถ้ายังขาดกิจการ/ผู้ขาย หรือมีสินค้าที่ยังไม่จับคู่ (จะไม่เข้าคลัง)
+  if (_lineDraftId && !payload._checked) {
+    var miss = items.filter(function(it){ return !String(it.barcode||'').trim() && (it.buyQty + it.freeQty) > 0; }).length;
+    var probs = [];
+    if (!supplierCode) probs.push('ผู้ขายยังไม่ได้เลือกจากรายชื่อเจ้าหนี้ (เจ้าหนี้จะไม่มีรหัส)');
+    if (miss && !payload.skipWms) probs.push(miss + ' รายการยังไม่จับคู่สินค้า → จะไม่เข้าคลัง');
+    if (!_entity) { Swal.fire('เลือกกิจการก่อน', 'กดช่อง "กิจการ" เพื่อเลือก', 'warning'); return; }
+    if (probs.length) {
+      Swal.fire({ icon:'warning', title:'ตรวจอีกนิด', html: probs.map(function(p){ return '• ' + p; }).join('<br>'),
+        showCancelButton:true, confirmButtonText:'บันทึกเลย', cancelButtonText:'กลับไปแก้' })
+      .then(function(a){ if (a.isConfirmed) { payload._checked = true; doSaveSend_(payload); } });
+      return;
+    }
+  }
+  doSaveSend_(payload);
+}
+
+function doSaveSend_(payload) {
   showLoading('กำลังบันทึก...');
   google.script.run
     .withSuccessHandler(function(res) {
       hideLoading();
       if (!res || !res.ok) { Swal.fire('บันทึกไม่สำเร็จ', res ? res.msg : 'null response', 'error'); return; }
+      if (_lineDraftId) { _lineDraftId = ''; loadLineDrafts(); }
       document.getElementById('doneRecvNo').textContent = res.recvNo;
       document.getElementById('doneFileLink').href = _fileUrl || '#';
       if (!_fileUrl) document.getElementById('doneFileLink').style.display = 'none';
@@ -1284,6 +1316,12 @@ function resetAll() {
   _fileUrl    = '';
   _entity     = '';
   _itemCount  = 0;
+  _lineDraftId = '';
+  _ocrTotals  = { sub: 0, vat: 0, grand: 0, hasData: false };
+  _ocrNameByRow = {};
+  document.getElementById('fSupplierCode').value = '';
+  document.getElementById('supplierStatus').innerHTML = '';
+  document.getElementById('suggestionBar').style.display = 'none';
   document.getElementById('uploadEntity').value = '';
   document.getElementById('dropZone').classList.remove('has-file');
   document.getElementById('dropIcon').className = 'bi bi-cloud-upload';
@@ -1292,7 +1330,7 @@ function resetAll() {
   document.getElementById('fileInput').value = '';
   document.getElementById('itemsTbody').innerHTML = '';
   document.getElementById('ocrBox').textContent = '—';
-  ['fRecvNo','fInvNo','fInvDate','fEntity','fSupplier','fNote'].forEach(function(id){
+  ['fRecvNo','fInvNo','fInvDate','fDueDate','fEntity','fSupplier','fNote'].forEach(function(id){
     document.getElementById(id).value = '';
   });
   setStep(1);
@@ -1373,6 +1411,210 @@ function doBatchReceive() {
     });
 }
 
+// ══ ร่างรับสินค้าจาก LINE (line_receive.js) ═══════════════════════
+//  ?page=ocr&draft=LR-xxxxxx-XXXX หรือกดจากรายการ "ใบส่งของจาก LINE รอตรวจ"
+//  เติมฟอร์มจากร่าง → คนตรวจ/แก้ → บันทึก = saveInvoice เดิม (กันบันทึกซ้ำด้วย lineDraftId)
+var _lineDraftId = '';
+var _entities = [];
+var _lineSug = {};   // n → สินค้าที่ระบบเดา (ยังไม่เติม ให้คนกดยืนยัน)
+function escH(s) { return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function fmt2(n) { return (Number(n) || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+function lineDraftCheckUrl() {
+  try {
+    google.script.url.getLocation(function(loc) {
+      var id = loc && loc.parameter && loc.parameter.draft;
+      if (id) loadLineDraft(String(id));
+    });
+  } catch (e) {}
+}
+
+function loadLineDrafts() {
+  google.script.run.withSuccessHandler(function(r) {
+    var box = document.getElementById('lineDraftBox');
+    if (!r || !r.ok || !r.items || !r.items.length) { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    document.getElementById('lineDraftCount').textContent = r.items.length;
+    document.getElementById('lineDraftList').innerHTML = r.items.map(function(x) {
+      var bad = x.status !== 'รอตรวจ';
+      return '<div style="display:flex;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid #f0f0f0;font-size:.82rem">'
+        + '<div style="flex:1;cursor:pointer" onclick="loadLineDraft(\'' + escH(x.id) + '\')">'
+        +   '<b>' + escH(x.sup || (bad ? 'อ่านไม่ได้ — กรอกเอง' : '?')) + '</b>'
+        +   (x.invNo ? ' · ' + escH(x.invNo) : '') + (x.total ? ' · <b>' + fmt2(x.total) + '</b>' : '') + '<br>'
+        +   '<small style="color:#888">' + escH(x.id) + ' · ' + escH(x.at) + (x.user ? ' · ' + escH(x.user) : '')
+        +   (bad ? '' : ' · จับคู่ ' + x.nMatched + '/' + x.nItems) + '</small>'
+        +   (x.warn ? '<br><small style="color:#E65100">⚠️ ' + escH(x.warn) + '</small>' : '')
+        + '</div>'
+        + '<button type="button" class="btn-find-prod" style="background:#06C755;color:#fff" onclick="loadLineDraft(\'' + escH(x.id) + '\')">ตรวจ</button>'
+        + '<button type="button" class="btn-find-prod" style="color:#c62828" title="ยกเลิกร่าง (ไม่ลงบัญชี)" onclick="cancelLineDraft(\'' + escH(x.id) + '\')">✕</button>'
+        + '</div>';
+    }).join('');
+  }).withFailureHandler(function() {}).lineRecvList(30);
+}
+
+function cancelLineDraft(id) {
+  Swal.fire({ title: 'ยกเลิกร่าง ' + id + ' ?', text: 'ไม่ลงบัญชี ไม่เข้าคลัง · รูปยังเก็บใน Drive', input: 'text',
+    inputPlaceholder: 'เหตุผล (เช่น ส่งซ้ำ / ถ่ายผิดใบ)', icon: 'warning', showCancelButton: true,
+    confirmButtonText: 'ยกเลิกร่าง', cancelButtonText: 'ไม่', confirmButtonColor: '#c62828' })
+  .then(function(a) {
+    if (!a.isConfirmed) return;
+    google.script.run.withSuccessHandler(function(r) {
+      if (!r || !r.ok) { Swal.fire('ไม่สำเร็จ', (r && r.msg) || '', 'error'); return; }
+      loadLineDrafts();
+    }).withFailureHandler(function(e) { Swal.fire('Error', '' + e, 'error'); }).lineRecvCancel(id, a.value || '');
+  });
+}
+
+function loadLineDraft(id) {
+  showLoading('กำลังเปิดร่างจาก LINE...');
+  google.script.run.withSuccessHandler(function(r) {
+    hideLoading();
+    if (!r || !r.ok) { Swal.fire('เปิดร่างไม่ได้', (r && r.msg) || '', 'error'); return; }
+    var d = r.draft;
+    if (d.status === 'บันทึกแล้ว') { Swal.fire('ร่างนี้บันทึกแล้ว', 'เลขที่รับ ' + d.recvNo + ' · ' + (d.savedAt || ''), 'info'); return; }
+    if (d.status === 'ยกเลิก') { Swal.fire('ร่างนี้ถูกยกเลิกแล้ว', d.warn || '', 'info'); return; }
+    fillFromLineDraft(id, d);
+  }).withFailureHandler(function(e) { hideLoading(); Swal.fire('Error', '' + e, 'error'); }).lineRecvGetDraft(id);
+}
+
+function fillFromLineDraft(id, d) {
+  resetAll();
+  _lineDraftId = id;
+  _recvNo  = d.newRecvNo || ('INV-LINE-' + Date.now());
+  _fileUrl = d.fileUrl || '';
+  _entity  = d.entity || '';
+  _lineSug = {};
+  document.getElementById('fRecvNo').value  = _recvNo;
+  document.getElementById('fEntity').value  = _entity || '— กดเพื่อเลือก —';
+  document.getElementById('fInvNo').value   = d.invNo || '';
+  document.getElementById('fInvDate').value = d.invDate || new Date().toISOString().slice(0, 10);
+  document.getElementById('fDueDate').value = d.dueDate || '';
+  document.getElementById('fNote').value    = 'LINE ' + id + (d.userName ? ' · ส่งโดย ' + d.userName : '') + (d.note ? ' · ' + d.note : '');
+
+  // รูป (ดึงผ่านเซิร์ฟเวอร์ — ไฟล์ใน Drive ไม่ได้แชร์สาธารณะ)
+  var pv = document.getElementById('imgPreview');
+  pv.innerHTML = '<span style="color:#888;font-size:.85rem">กำลังโหลดรูป...</span>';
+  pv.style.overflowY = 'auto';
+  var loadImg = function(i, total) {
+    google.script.run.withSuccessHandler(function(im) {
+      if (!im || !im.ok) { if (i === 0) pv.innerHTML = '<span style="color:#c62828">' + escH((im && im.msg) || 'โหลดรูปไม่ได้') + '</span>'; return; }
+      if (i === 0) pv.innerHTML = '';
+      var img = document.createElement('img');
+      img.src = 'data:' + im.mime + ';base64,' + im.b64;
+      img.style.cssText = 'width:100%;display:block;margin-bottom:6px;cursor:zoom-in';
+      img.onclick = function() { var w = window.open(''); if (w) w.document.write('<img src="' + img.src + '" style="max-width:100%">'); };
+      pv.appendChild(img);
+      if (i + 1 < (total || im.n)) loadImg(i + 1, total || im.n);
+    }).withFailureHandler(function() {}).lineRecvImage(id, i);
+  };
+  if (d.nFiles) loadImg(0, d.nFiles); else pv.innerHTML = '<span style="color:#666">ไม่มีรูป</span>';
+
+  // ข้อมูลที่อ่านได้ (ช่องซ้าย)
+  var info = ['ร่าง ' + id + ' · รับเมื่อ ' + d.at + (d.userName ? ' · ' + d.userName : ''),
+              'ตัวอ่าน: ' + (d.engine || '-'),
+              'ผู้ขายตามบิล: ' + (d.supOcr || '-') + (d.supTax ? ' · เลขภาษี ' + d.supTax : ''),
+              'ผู้ซื้อตามบิล: ' + (d.buyerName || '-') + (d.buyerTax ? ' · ' + d.buyerTax : ''),
+              'ก่อน VAT ' + fmt2(d.subtotal) + ' · VAT ' + fmt2(d.vat) + ' · สุทธิ ' + fmt2(d.total)];
+  if (d.dueAuto) info.push('วันครบกำหนดคำนวณจากเครดิตผู้ขาย ' + d.credit + ' วัน');
+  if (d.warn) d.warn.split(' | ').forEach(function(w) { info.push('⚠️ ' + w); });
+  document.getElementById('ocrBox').textContent = info.join('\n');
+
+  // ชิปสรุป
+  var chips = document.getElementById('suggestionChips');
+  var chip = function(label, val, bg) {
+    var c = document.createElement('div'); c.className = 'sug-chip';
+    if (bg) c.style.background = bg;
+    c.innerHTML = '<span class="sug-label">' + escH(label) + '</span><span class="sug-val">' + escH(val) + '</span>';
+    chips.appendChild(c);
+  };
+  chip('จาก LINE', id, '#E8F5E9');
+  chip('ยอดสุทธิ', fmt2(d.total));
+  chip('จับคู่สินค้า', d.nMatched + '/' + d.nItems, d.nMatched < d.nItems ? '#FFF3E0' : '#E8F5E9');
+  if (d.warn) d.warn.split(' | ').forEach(function(w) { chip('⚠️', w, '#FFEBEE'); });
+  document.getElementById('suggestionBar').style.display = 'block';
+
+  // ยอดตามบิลเป็นหลัก
+  if (d.total) {
+    _ocrTotals = { sub: Number(d.subtotal) || 0, vat: Number(d.vat) || 0, grand: Number(d.total) || 0, hasData: true };
+    document.getElementById('fVatType').value = 'override';
+  }
+
+  // รายการสินค้า
+  var nNoBc = 0;
+  (d.items || []).forEach(function(it) {
+    var sure = !!(it.bc && it.sure);
+    addItemRow({ name: sure ? it.klhName : it.name, barcode: sure ? it.bc : '',
+                 qty: it.foc ? 0 : it.qty, free: it.foc ? it.qty : (it.free || 0), unit: it.unit, price: it.price });
+    var n = _itemCount;
+    if (it.foc) { document.getElementById('pbuy-' + n).value = 0; calcFocRow(n); }   // addItemRow ใส่ 1 ให้เมื่อจำนวนเป็น 0
+    _ocrNameByRow[n] = it.name;
+    if (!sure) nNoBc++;
+    var box = document.getElementById('pmatch-' + n);
+    var h = '';
+    if (sure) {
+      h = '<span class="prod-matched">🔗 ' + escH(it.bc) + '</span> <small style="color:#888">' + escH(it.how)
+        + ' · บิล: ' + escH(it.name) + ' · ทุนเดิม ' + fmt2(it.oldCost) + '</small>' + linePriceBadge(it)
+        + ' <button type="button" class="btn-find-prod" style="font-size:.72rem" onclick="findProduct(' + n + ')">เปลี่ยน</button>'
+        + ' <button type="button" class="btn" style="font-size:.72rem;padding:3px 10px;background:#6A1B9A;color:#fff;border-radius:4px" onclick="openPriceCompare(' + n + ')"><i class="bi bi-calculator"></i> เปรียบเทียบต้นทุน</button>';
+    } else {
+      h = '<button type="button" class="btn-find-prod" onclick="findProduct(' + n + ')"><i class="bi bi-search"></i> หาใน KLH DATA</button>';
+      if (it.bc) {
+        _lineSug[n] = it;
+        h += ' <button type="button" class="btn-find-prod" style="background:#FFF3E0;color:#E65100" onclick="lineUseSug(' + n + ')">ใช่ไหม? '
+          + escH(it.bc) + ' ' + escH(it.klhName) + ' (' + escH(it.how) + ')</button>';
+      } else if (it.alts && it.alts.length) {
+        h += ' <small style="color:#888">ใกล้: ' + escH(it.alts.join(' · ')) + '</small>';
+      }
+    }
+    box.innerHTML = h;
+  });
+  if (!document.getElementById('itemsTbody').rows.length) addItemRow();
+
+  // ผู้ขาย: จับได้แล้ว → เลือกให้ (ไม่บันทึกชื่อแฝดซ้ำ) · ไม่ได้ → ค้นให้เลือก
+  _ocrSupName = d.supOcr || '';
+  if (d.supCode) selectSupplier(d.supCode, d.supName, true);
+  else if (d.supOcr) { document.getElementById('fSupplier').value = d.supOcr; searchSupplier(d.supOcr); }
+
+  // เข้าคลังเลยถ้าจับคู่สินค้าครบ · ไม่ครบ → เจ้าหนี้อย่างเดียวไว้ก่อน (รับเข้าคลังทีหลังได้ที่หน้าถัดไป)
+  document.getElementById('fSkipWms').checked = nNoBc > 0;
+
+  recalcTotals();
+  setStep(2);
+  showPanel('panelVerify');
+  if (!_entity) pickEntity();
+}
+
+// ราคาบิล (ต่อชิ้น) เทียบราคาซื้อเดิมใน KLH DATA
+function linePriceBadge(it) {
+  if (it.diff === '' || it.diff === undefined || it.diff === null || Math.abs(Number(it.diff)) < 0.5) return '';
+  var up = Number(it.diff) > 0;
+  return ' <span title="ราคาซื้อต่อชิ้น: เดิม ' + fmt2(it.oldBuy) + ' → บิลนี้ ' + fmt2(it.piece) + ' · กด เปรียบเทียบต้นทุน เพื่ออัปเดต" style="background:'
+    + (up ? '#FFEBEE;color:#C62828' : '#E8F5E9;color:#2E7D32') + ';border-radius:8px;padding:1px 7px;font-size:.72rem;font-weight:600">'
+    + (up ? '📈 +' : '📉 ') + it.diff + '% (' + fmt2(it.oldBuy) + '→' + fmt2(it.piece) + '/ชิ้น)</span>';
+}
+
+function lineUseSug(n) {
+  var it = _lineSug[n];
+  if (!it) return;
+  selectProduct(n, it.bc, it.klhName, it.mult || 1, it.unitBig || '', it.oldBuy || 0, it.oldCost || 0);
+  var box = document.getElementById('pmatch-' + n);
+  if (box) box.innerHTML += linePriceBadge(it);
+}
+
+function pickEntity() {
+  if (!_lineDraftId) return;   // หน้าปกติเลือกกิจการตั้งแต่ตอนอัปโหลด
+  var opts = {};
+  _entities.forEach(function(e) { opts[e] = e; });
+  Swal.fire({ title: 'บิลนี้ของกิจการไหน?', input: 'select', inputOptions: opts, inputValue: _entity || '',
+    inputPlaceholder: '— เลือกกิจการ —', showCancelButton: true, confirmButtonText: 'ตกลง', cancelButtonText: 'ทีหลัง',
+    inputValidator: function(v) { return v ? null : 'เลือกกิจการ'; } })
+  .then(function(a) {
+    if (!a.isConfirmed) return;
+    _entity = a.value;
+    document.getElementById('fEntity').value = _entity;
+  });
+}
+
 // ── Price Comparison + Cost Calculator Modal ──────────────────
 var _cmpData   = {};
 var _cmpVatRate = 0.07;
@@ -1428,6 +1670,11 @@ function fillCostCalcModal(d) {
   setField('cmpO',  null,             cur.freight,      'cmpO_old');
   setField('cmpS',  null,             cur.wholesalePer, 'cmpS_old');
   setField('cmpT',  null,             cur.retailPer,    'cmpT_old');
+
+  // บิลคิดราคาเป็นหน่วยใหญ่ (ลัง/แพ็ค/โหล) → เลือก "ยกลัง" ให้ ระบบหารตัวคูณเอง (กติกาเดียวกับตอนรับเข้าคลัง)
+  var multC = parseFloat(cur.packMult) || 1, uInv = String(inv.unit || '').trim();
+  document.getElementById('cmpCalcMode').value =
+    (multC > 1 && uInv && (uInv === String(cur.packUnit || '').trim() || /ลัง|หีบ|แพ็[คก]|โหล|กล่อง|แผง|มัด/.test(uInv))) ? 'big' : 'small';
 
   var oldR = parseFloat(cur.costFinal||0);
   document.getElementById('cmpOldR').textContent = oldR > 0 ? 'ต้นทุนเดิม: ' + oldR.toFixed(2) + ' บาท' : '';
