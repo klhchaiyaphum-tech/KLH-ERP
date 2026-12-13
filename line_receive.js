@@ -32,8 +32,25 @@ function lineRecvSheet_() {
   var s = apOcrSheet_(LINE_RECV_SHEET, H_LINE_RECV);
   return s;
 }
+// พนักงานที่ส่งรูปเข้าระบบได้ = LINE_STAFF_IDS + ADMIN_LINE_ID (เจ้าของ ไม่ต้องใส่ซ้ำ)
 function lineStaffIds_(cfg) {
-  return String((cfg && cfg.LINE_STAFF_IDS) || '').split(/[\s,;]+/).filter(function(x) { return /^U[0-9a-f]{32}$/i.test(x); });
+  var raw = String((cfg && cfg.LINE_STAFF_IDS) || '') + ',' + String((cfg && cfg.ADMIN_LINE_ID) || '');
+  var out = [];
+  raw.split(/[\s,;]+/).forEach(function(x) { if (/^U[0-9a-f]{32}$/i.test(x) && out.indexOf(x) < 0) { out.push(x); } });
+  return out;
+}
+// บันทึกทุกรูป/คำสั่ง myid ที่เข้ามา + ผลที่ได้ → ชีต LINE_WEBHOOK_LOG (เก็บ 500 แถวล่าสุด) ไว้ไล่ปัญหา "ส่งรูปแล้วเงียบ"
+var LINE_HOOK_LOG = 'LINE_WEBHOOK_LOG';
+function lineHookLog_(ev, result) {
+  try {
+    var s = apOcrSheet_(LINE_HOOK_LOG, ['TIME', 'EVENT', 'MSG_TYPE', 'SOURCE', 'USER_ID', 'GROUP_ID', 'MSG_ID', 'RESULT']);
+    var src = (ev && ev.source) || {}, m = (ev && ev.message) || {};
+    var row = [lineRecvNow_('yyyy-MM-dd HH:mm:ss'), String((ev && ev.type) || ''), String(m.type || ''), String(src.type || ''),
+               String(src.userId || ''), String(src.groupId || src.roomId || ''), String(m.id || ''), String(result || '').substring(0, 500)];
+    var r = s.getLastRow() + 1;
+    s.getRange(r, 1, 1, row.length).setNumberFormat('@').setValues([row]);
+    if (r > 501) { s.deleteRows(2, r - 501); }
+  } catch (e) { Logger.log('lineHookLog_ ' + e); }
 }
 function lineRecvNow_(fmt) { return Utilities.formatDate(new Date(), 'Asia/Bangkok', fmt); }
 
@@ -87,16 +104,22 @@ function lineWebhook_(body) {
       if (m.type === 'text') {
         var t = String(m.text || '').trim().toLowerCase();
         if (t === 'myid' || t === 'ไอดี' || t === 'ขอไอดี') {
-          lineReplyOrPush_(token, ev.replyToken, '', [lineText_('LINE userId ของคุณ\n' + uid
-            + '\n\nส่งให้เจ้าของร้านใส่ใน CONFIG → LINE_STAFF_IDS แล้วจะส่งรูปใบส่งของเข้าระบบได้')]);
+          var isStaff = staff.indexOf(uid) >= 0;
+          var rc = lineReplyOrPush_(token, ev.replyToken, '', [lineText_('LINE userId ของคุณ\n' + uid
+            + (isStaff ? '\n\n✅ อยู่ในรายชื่อพนักงานแล้ว ส่งรูปใบส่งของในแชตนี้ได้เลย'
+                       : '\n\nส่งให้เจ้าของร้านใส่ใน CONFIG → LINE_STAFF_IDS แล้วจะส่งรูปใบส่งของเข้าระบบได้'))]);
+          lineHookLog_(ev, 'myid · ' + (isStaff ? 'เป็นพนักงาน' : 'ยังไม่อยู่ในรายชื่อ') + ' · ตอบกลับ HTTP ' + rc);
         }
         continue;
       }
       if (m.type !== 'image') { continue; }
-      if (staff.indexOf(uid) < 0) { continue; }                       // ลูกค้าส่งรูป (เช่นสลิป) → ไม่ยุ่ง
-      if (ev.source.type !== 'user' && !inGroup) { continue; }        // ในกลุ่มไม่อ่าน (กันอ่านรูปทุกรูป) เว้นแต่เปิด LINE_RECV_IN_GROUP=1
-      lineRecvImage_(cfg, token, ev);
-    } catch (e) { Logger.log('lineWebhook_ ' + e + ' ' + (e.stack || '')); }
+      if (staff.indexOf(uid) < 0) { lineHookLog_(ev, 'ข้าม: ไม่อยู่ใน LINE_STAFF_IDS/ADMIN_LINE_ID'); continue; }   // ลูกค้าส่งรูป (เช่นสลิป) → ไม่ยุ่ง
+      if (ev.source.type !== 'user' && !inGroup) { lineHookLog_(ev, 'ข้าม: ส่งในกลุ่ม (เปิดด้วย LINE_RECV_IN_GROUP=1)'); continue; }
+      lineHookLog_(ev, lineRecvImage_(cfg, token, ev) || 'ไม่ทราบผล');
+    } catch (e) {
+      Logger.log('lineWebhook_ ' + e + ' ' + (e.stack || ''));
+      lineHookLog_(ev, 'ERROR ' + e);
+    }
   }
 }
 
@@ -105,15 +128,15 @@ function lineRecvImage_(cfg, token, ev) {
   var m = ev.message, uid = ev.source.userId, to = ev.source.groupId || ev.source.roomId || uid;
   var setId = (m.imageSet && m.imageSet.id) ? String(m.imageSet.id) : '';
   var sh = lineRecvSheet_();
-  if (lineRecvFindRow_(sh, 4, m.id)) { return; }                  // LINE ส่งซ้ำ (redelivery) → ข้าม
+  if (lineRecvFindRow_(sh, 4, m.id)) { return 'ข้าม: LINE ส่งซ้ำ (มีร่างแล้ว)'; }   // redelivery
   if (ev.source.type === 'user') { lineLoading_(token, uid); }
 
   // 1) ดึงรูปจาก LINE
   var r = UrlFetchApp.fetch('https://api-data.line.me/v2/bot/message/' + encodeURIComponent(m.id) + '/content',
                             { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
   if (r.getResponseCode() !== 200) {
-    lineReplyOrPush_(token, ev.replyToken, to, [lineText_('❌ ดึงรูปจาก LINE ไม่ได้ (HTTP ' + r.getResponseCode() + ') ลองส่งใหม่อีกครั้ง')]);
-    return;
+    var rcBad = lineReplyOrPush_(token, ev.replyToken, to, [lineText_('❌ ดึงรูปจาก LINE ไม่ได้ (HTTP ' + r.getResponseCode() + ') ลองส่งใหม่อีกครั้ง')]);
+    return 'ดึงรูปไม่ได้ HTTP ' + r.getResponseCode() + ' ' + String(r.getContentText()).substring(0, 150) + ' · ตอบ ' + rcBad;
   }
   var now = new Date();
   var blob = r.getBlob();
@@ -132,15 +155,15 @@ function lineRecvImage_(cfg, token, ev) {
     var badId = lineRecvNewId_(now);
     lineRecvAppend_(sh, { id: badId, at: now, uid: uid, userName: userName, msgIds: String(m.id), setId: setId,
                           fileIds: file.getId(), engine: o.engine || '', status: LINE_RECV_ST_BAD, items: [], warn: o.err });
-    lineReplyOrPush_(token, ev.replyToken, to, [lineText_('⚠️ อ่านบิลไม่ได้: ' + o.err
+    var rcOcr = lineReplyOrPush_(token, ev.replyToken, to, [lineText_('⚠️ อ่านบิลไม่ได้: ' + o.err
       + '\nเก็บรูปไว้แล้ว (' + badId + ') — กรอกเองได้ที่หน้า OCR\n' + lineRecvUrl_(cfg, ''))]);
-    return;
+    return badId + ' อ่านไม่ได้ (' + (o.engine || '-') + '): ' + o.err + ' · ตอบ ' + rcOcr;
   }
   var d = o.data || {};
   var type = String(d.pageType || 'invoice').toLowerCase();
   if (type === 'report') {
-    lineReplyOrPush_(token, ev.replyToken, to, [lineText_('ℹ️ รูปนี้เป็นหน้ารายงานภาษีซื้อ ไม่ใช่ใบส่งของ — ไม่ได้สร้างร่าง')]);
-    return;
+    var rcRep = lineReplyOrPush_(token, ev.replyToken, to, [lineText_('ℹ️ รูปนี้เป็นหน้ารายงานภาษีซื้อ ไม่ใช่ใบส่งของ — ไม่ได้สร้างร่าง')]);
+    return 'หน้ารายงาน ไม่สร้างร่าง · ตอบ ' + rcRep;
   }
 
   // 4) จับคู่ + บันทึกร่าง (รูปหลายใบที่ส่งพร้อมกัน = บิลเดียวหลายหน้า → รวมร่างเดียว)
@@ -165,7 +188,9 @@ function lineRecvImage_(cfg, token, ev) {
   } finally { lock.releaseLock(); }
 
   // 5) ตอบกลับสรุป
-  lineReplyOrPush_(token, ev.replyToken, to, [lineText_(lineRecvSummary_(cfg, draft, m.imageSet))]);
+  var rc = lineReplyOrPush_(token, ev.replyToken, to, [lineText_(lineRecvSummary_(cfg, draft, m.imageSet))]);
+  return draft.id + (exRow ? ' (รวมหน้า)' : '') + ' · ' + (draft.supName || draft.supOcr || '?') + ' ' + (draft.invNo || '') + ' · '
+       + draft.nMatched + '/' + draft.nItems + ' รายการ · ' + o.engine + ' · ตอบ HTTP ' + rc;
 }
 
 function lineRecvNewId_(d) {
@@ -540,7 +565,15 @@ function lineRecvStatus() {
   var cfg = getConfig();
   var staff = lineStaffIds_(cfg);
   Logger.log('Webhook URL (ใส่ใน LINE Developers → Messaging API → Webhook URL แล้วเปิด Use webhook):\n' + (cfg.WEBAPP_URL || ScriptApp.getService().getUrl()));
-  Logger.log('LINE_STAFF_IDS: ' + (staff.length ? staff.length + ' คน' : 'ยังไม่มี — ให้พนักงานพิมพ์ myid ในแชต OA แล้วเอา userId ใส่ CONFIG'));
+  Logger.log('ส่งรูปได้ ' + staff.length + ' คน (LINE_STAFF_IDS + ADMIN_LINE_ID)' + (staff.length ? '' : ' — ให้พนักงานพิมพ์ myid ในแชต OA แล้วเอา userId ใส่ CONFIG'));
+  try {
+    var lg = SpreadsheetApp.openById(SHEET_ID).getSheetByName(LINE_HOOK_LOG);
+    if (lg && lg.getLastRow() > 1) {
+      var n = Math.min(10, lg.getLastRow() - 1);
+      Logger.log('webhook ล่าสุด ' + n + ' รายการ:' + lg.getRange(lg.getLastRow() - n + 1, 1, n, 8).getDisplayValues().map(function(r) {
+        return '\n  ' + r[0] + ' ' + r[2] + '/' + r[3] + ' → ' + r[7]; }).join(''));
+    } else { Logger.log('ยังไม่มีรูป/คำสั่ง myid เข้ามาทาง webhook (ชีต ' + LINE_HOOK_LOG + ' ว่าง) — เช็ค Webhook URL + Use webhook'); }
+  } catch (e) {}
   Logger.log('ตัวอ่าน: ' + String(cfg.LINE_OCR_ENGINE || cfg.AP_OCR_ENGINE || 'gemini') + ' · Gemini วันนี้ ' + apOcrUsage_().pages + '/' + (Number(cfg.AP_OCR_DAILY_CAP) || AP_OCR_DAILY_CAP)
              + ' · Claude วันนี้ ' + claudeUsage_().pages + '/' + claudeCap_(cfg));
   var L = lineRecvList(50).items || [];
