@@ -338,7 +338,9 @@ function apOcrRetryErrors() {
 // ── จับคู่ผู้ขายกับ SUPPLIER_MASTER (เลขภาษี → ชื่อแฝด → ชื่อ) ─────────
 function apOcrNorm_(s) {
   return String(s || '')
-    .replace(/บริษัท|จำกัด|มหาชน|ห้างหุ้นส่วน|บมจ\.?|หจก\.?|บจก\.?|\(.*?\)|co\.?,?\s*ltd\.?|company|limited|public/gi, '')
+    .replace(/^\s*บ\s*\.\s*|^\s*บ\s+/, '')   // ทะเบียนผู้ขายเขียน "บ. สุขเกษม" → ตัด "บ." นำหน้า ไม่งั้นจับคู่กับ "บริษัท สุขเกษม ..." ไม่ได้
+    .replace(/บริษัท|จำกัด|มหาชน|ห้างหุ้นส่วน|บมจ\.?|หจก\.?|บจก\.?|จก\.|\(.*?\)|co\.?,?\s*ltd\.?|company|limited|public/gi, '')
+    .replace(/\s*จก\s*$/, '')
     .replace(/[\s\-\.\,]/g, '')
     .toLowerCase();
 }
