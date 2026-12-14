@@ -205,6 +205,7 @@ function lineRecvImage_(cfg, token, ev) {
   var msgs = [lineText_(lineRecvSummary_(cfg, draft, m.imageSet))], q = null;
   try { q = laNextQuestion_(cfg, draft); } catch (eQ) { Logger.log('laNextQuestion_ ' + eQ); }
   if (q) { msgs.push(q); laSaveDraft_(draft); }
+  try { laRemember_(to, q ? draft._q : null); } catch (eR) {}
   var rc = lineReplyOrPush_(token, ev.replyToken, to, msgs);
   return draft.id + (exRow ? ' (รวมหน้า)' : '') + ' · ' + (draft.supName || draft.supOcr || '?') + ' ' + (draft.invNo || '') + ' · '
        + draft.nMatched + '/' + draft.nItems + ' รายการ · ' + o.engine + (aiNote ? ' · ' + aiNote : '') + ' · ปรับทุน ' + cost.n + ' · ตอบ HTTP ' + rc;

@@ -73,7 +73,7 @@ function laCands_(ix, sup, it, n) {
       if (!p.bc || seen[p.bc]) { return; }
       if (!p.gr) { p.gr = pp30Grams_(p.name); }
       var d = pp30Dice_(gb, p.gr);
-      if (own) { d += 0.15; } else if (d < 0.2) { return; }
+      if (own) { if (d < 0.15) { return; } d += 0.15; } else if (d < 0.2) { return; }   // ของผู้ขายนี้ก็ต้องชื่อพอคล้าย
       seen[p.bc] = 1;
       sc.push({ p: p, d: d });
     });
@@ -358,6 +358,7 @@ function laQr_(label, text) {
 // คำถามถัดไป 1 ข้อ (ผู้ขาย → สินค้า → ราคาขาย) พร้อมปุ่มตอบด่วน · ไม่มีอะไรถาม → null
 function laNextQuestion_(cfg, dr, ix) {
   var T = [], Q = [];
+  dr._q = null;
   if (!dr.supCode && !dr.supSkip) {
     var sc = (dr.supSug || []).slice(0, 3);
     if (sc.length < 3) {
@@ -370,9 +371,10 @@ function laNextQuestion_(cfg, dr, ix) {
     else { T.push('"' + (dr.supOcr || 'อ่านชื่อไม่ออก') + '"' + (dr.supTax ? ' เลขภาษี ' + dr.supTax : '')); }
     if (sc.length) { T.push(''); sc.forEach(function(x, k) { T.push((k + 1) + '. ' + x.name + ' (' + x.code + ')' + (x.conf ? ' 🤖' + Math.round(x.conf * 100) + '%' : '')); }); }
     T.push('');
-    T.push((sc.length ? 'กดเลือกด้านล่าง หรือพิมพ์' : 'พิมพ์') + ': ผู้ขาย ' + dr.id + ' ตามด้วยชื่อร้าน');
+    T.push(sc.length ? 'กดเลือกด้านล่าง หรือพิมพ์เลขข้อ / ชื่อร้านตอบในแชตนี้ได้เลย' : 'พิมพ์ชื่อร้านตอบในแชตนี้ได้เลย');
     sc.forEach(function(x, k) { Q.push(laQr_((k + 1) + '. ' + x.name.replace(/^บ(ริษัท|\.)\s*/, ''), 'ผู้ขาย ' + dr.id + ' ' + x.code)); });
     Q.push(laQr_('ไม่มีในระบบ', 'ผู้ขาย ' + dr.id + ' 0'));
+    dr._q = { id: dr.id, kind: 'sup', cs: sc.map(function(x) { return x.code; }) };
     return { type: 'text', text: T.join('\n'), quickReply: { items: Q } };
   }
   var items = dr.items || [];
@@ -404,9 +406,10 @@ function laNextQuestion_(cfg, dr, ix) {
     if (!cs.length) { T.push('(ไม่พบสินค้าชื่อใกล้)'); }
     T.push('');
     T.push('กดแล้วระบบจำชื่อในบิลนี้ไว้ เดือนหน้าไม่ต้องถามอีก');
-    T.push('ไม่มีตัวที่ใช่ พิมพ์: เลือก ' + dr.id + ' ' + (i + 1) + ' ตามด้วยชื่อสินค้า');
+    T.push('ตอบด้วยการพิมพ์เลขข้อได้ · ไม่มีตัวที่ใช่ พิมพ์ชื่อสินค้าในระบบ หรือ "ไม่มี"');
     cs.forEach(function(x, k) { Q.push(laQr_((k + 1) + '. ' + x.name, 'เลือก ' + dr.id + ' ' + (i + 1) + ' ' + x.bc)); });
     Q.push(laQr_('ไม่มีในระบบ', 'เลือก ' + dr.id + ' ' + (i + 1) + ' 0'));
+    dr._q = { id: dr.id, kind: 'item', n: i + 1, cs: cs.map(function(x) { return x.bc; }) };
     return { type: 'text', text: T.join('\n'), quickReply: { items: Q } };
   }
   var pend = (dr.sellSug || []).filter(function(x) { return !x.done; });
@@ -420,6 +423,7 @@ function laNextQuestion_(cfg, dr, ix) {
     });
     T.push('');
     T.push('กด "ใช้ราคาใหม่" = เปลี่ยนราคาขายในระบบ + แจ้งเปลี่ยนป้ายเข้ากลุ่ม');
+    dr._q = { id: dr.id, kind: 'price' };
     return { type: 'text', text: T.join('\n'), quickReply: { items: [
       laQr_('✅ ใช้ราคาใหม่', 'ยืนยันราคา ' + dr.id), laQr_('✋ ยังไม่เปลี่ยน', 'ไม่เปลี่ยนราคา ' + dr.id) ] } };
   }
@@ -432,8 +436,13 @@ function laCommand_(cfg, token, ev, text, staff) {
   var t = String(text || '').trim();
   var m = t.match(/^(เลือก|ผู้ขาย|ยืนยันราคา|ไม่เปลี่ยนราคา)\s+(LR-\d{6}-[A-Z0-9]{4})\s*(.*)$/);
   var k = m ? null : t.match(/^(ถาม|คำถาม)(?:\s+(LR-\d{6}-[A-Z0-9]{4}))?$/);
-  if (!m && !k) { return false; }
-  var uid = ev.source.userId || '', to = ev.source.groupId || ev.source.roomId || uid;
+  var uid = ev.source.userId || '', to = ev.source.groupId || ev.source.roomId || uid, free = '';
+  if (!m && !k) {   // พิมพ์ตอบเฉยๆ (ชื่อร้าน / ชื่อสินค้า / เลขข้อ) → ถือเป็นคำตอบคำถามล่าสุดในแชตนี้
+    if (staff.indexOf(uid) < 0) { return false; }
+    var fa = laFreeAnswer_(laPending_(to), t);
+    if (!fa) { return false; }
+    m = [t, fa.cmd, fa.id, fa.arg]; free = ' (ตอบ ' + fa.cmd + ' ' + fa.id + ' ' + fa.arg + ')';
+  }
   var cache = CacheService.getScriptCache(), ck = 'LAC_' + ev.message.id;
   if (cache.get(ck)) { lineHookLog_(ev, 'ข้าม: LINE ส่งซ้ำ (ทำคำสั่งนี้แล้ว)'); return true; }
   cache.put(ck, '1', 21600);
@@ -441,9 +450,42 @@ function laCommand_(cfg, token, ev, text, staff) {
   var out;
   try { out = m ? laDo_(cfg, m[1], m[2], m[3], ev) : laAsk_(cfg, k[2] || ''); }
   catch (e) { out = { msgs: [lineText_('❌ ทำไม่สำเร็จ: ' + e)], log: 'ERROR ' + e }; }
+  if (out.pend) { laRemember_(to, out.pend); }
+  else if (out.dr) { laRemember_(to, out.dr._q); }
+  else if (out.clear) { laRemember_(to, null); }
   var rc = lineReplyOrPush_(token, ev.replyToken, to, out.msgs);
-  lineHookLog_(ev, t.substring(0, 80) + ' → ' + out.log + ' · ตอบ ' + rc);
+  lineHookLog_(ev, t.substring(0, 80) + free + ' → ' + out.log + ' · ตอบ ' + rc);
   return true;
+}
+// คำถามที่ค้างอยู่ในแต่ละแชต (กลุ่ม/1:1) — จำ 6 ชม. ให้พิมพ์ตอบได้โดยไม่ต้องใส่คำสั่ง
+function laRemember_(to, q) {
+  if (!to) { return; }
+  var c = CacheService.getScriptCache();
+  if (q && q.id) { c.put('LAQ_' + to, JSON.stringify(q), 21600); } else { c.remove('LAQ_' + to); }
+}
+function laPending_(to) {
+  var v = to ? CacheService.getScriptCache().get('LAQ_' + to) : null;
+  if (!v) { return null; }
+  try { return JSON.parse(v); } catch (e) { return null; }
+}
+// ข้อความธรรมดา → คำสั่ง ตามคำถามที่ค้าง · null = ไม่ใช่คำตอบ (แชตคุยกันปกติ)
+function laFreeAnswer_(p, t) {
+  t = String(t || '').trim();
+  if (!p || !p.id || !t || t.length > 60 || /[\r\n]|https?:/.test(t)) { return null; }
+  var num = t.match(/^(?:ข้อ\s*)?([1-9])\.?$/), none = /^(ไม่มี|ไม่มีในระบบ|ไม่มีในทะเบียน)$/.test(t);
+  var chat = /^(ok|โอเค|ครับ|ค่ะ|คะ|จ้า|จ้ะ|ขอบคุณ.*|5{3,}|รับทราบ|ได้|ได้ครับ|ได้ค่ะ)$/i.test(t) || !/[0-9A-Za-z\u0E01-\u0E5B]/.test(t);   // คุยกันปกติ / มีแต่อีโมจิ
+  if (p.kind === 'price') {
+    if (/^(ใช่|ยืนยัน|ใช้ราคาใหม่|ok|โอเค|ตกลง|เปลี่ยน)$/i.test(t)) { return { cmd: 'ยืนยันราคา', id: p.id, arg: '' }; }
+    if (/^(ไม่|ไม่เปลี่ยน|คงเดิม|ราคาเดิม)$/.test(t)) { return { cmd: 'ไม่เปลี่ยนราคา', id: p.id, arg: '' }; }
+    return null;
+  }
+  if (chat || (t.length < 2 && !num)) { return null; }
+  if (num && !(p.cs && p.cs[Number(num[1]) - 1])) { return null; }
+  if (p.kind === 'sup' && p.newName && /^(เพิ่ม|เพิ่มใหม่|ใหม่)$/.test(t)) { return { cmd: 'ผู้ขาย', id: p.id, arg: 'ใหม่ ' + p.newName }; }
+  var pick = num ? p.cs[Number(num[1]) - 1] : (none ? '0' : t);
+  if (p.kind === 'sup') { return { cmd: 'ผู้ขาย', id: p.id, arg: pick }; }
+  if (p.kind === 'item') { return { cmd: 'เลือก', id: p.id, arg: p.n + ' ' + pick }; }
+  return null;
 }
 function laDo_(cfg, cmd, id, arg, ev) {
   var g = lineRecvGetRow_(id);
@@ -497,7 +539,9 @@ function laDo_(cfg, cmd, id, arg, ev) {
           T2.push('');
           T2.push((fs.length ? 'กดเลือก หรือ' : '') + 'กด ➕ เพิ่ม "' + q + '" เป็นผู้ขายใหม่');
           Q2.push(laQr_('➕ เพิ่มใหม่', 'ผู้ขาย ' + id + ' ใหม่ ' + q));
-          return { msgs: [{ type: 'text', text: T2.join('\n'), quickReply: { items: Q2 } }], log: 'หาผู้ขาย "' + q + '" ' + fs.length + ' ตัว' };
+          T2.push('(พิมพ์เลขข้อ หรือชื่อร้านใหม่อีกครั้งก็ได้)');
+          return { msgs: [{ type: 'text', text: T2.join('\n'), quickReply: { items: Q2 } }], log: 'หาผู้ขาย "' + q + '" ' + fs.length + ' ตัว',
+                   pend: { id: id, kind: 'sup', cs: fs.map(function(x) { return x.s.code; }), newName: q } };
         }
       }
       dr.supCode = sc.code; dr.supName = sc.name; dr.supHow = 'ยืนยัน'; dr.credit = sc.credit;
@@ -526,7 +570,9 @@ function laDo_(cfg, cmd, id, arg, ev) {
         var T3 = ['"' + it.name + '" — สินค้าที่ชื่อใกล้ "' + pq + '":'], Q3 = [];
         fp.forEach(function(x, j) { T3.push((j + 1) + '. ' + x.name + ' (' + x.bc + ')'); Q3.push(laQr_((j + 1) + '. ' + x.name, 'เลือก ' + id + ' ' + (n + 1) + ' ' + x.bc)); });
         Q3.push(laQr_('ไม่มีในระบบ', 'เลือก ' + id + ' ' + (n + 1) + ' 0'));
-        return { msgs: [{ type: 'text', text: T3.join('\n'), quickReply: { items: Q3 } }], log: 'หาสินค้า "' + pq + '" ' + fp.length + ' ตัว' };
+        T3.push('(พิมพ์เลขข้อได้)');
+        return { msgs: [{ type: 'text', text: T3.join('\n'), quickReply: { items: Q3 } }], log: 'หาสินค้า "' + pq + '" ' + fp.length + ' ตัว',
+                 pend: { id: id, kind: 'item', n: n + 1, cs: fp.map(function(x) { return x.bc; }) } };
       }
       var key = ocrProdKey_('', it.name);
       dr.items.forEach(function(x) { if (!x.sure && ocrProdKey_('', x.name) === key) { laSetHit_(x, p, 'ยืนยัน'); } });
@@ -548,13 +594,13 @@ function laDo_(cfg, cmd, id, arg, ev) {
   }
   var msgs = [lineText_(body.join('\n'))];
   if (q) { msgs.push(q); }
-  return { msgs: msgs, log: head.join(' ').substring(0, 200) };
+  return { msgs: msgs, log: head.join(' ').substring(0, 200), dr: dr };
 }
 // พิมพ์ "ถาม" (หรือ "ถาม LR-…") → ส่งคำถามข้อที่ค้างอีกครั้ง (ปุ่มลัดหายเมื่อมีข้อความใหม่มาต่อ · LINE บนคอมไม่แสดงปุ่ม)
 function laAsk_(cfg, id) {
   var sh = lineRecvSheet_();
   if (sh.getLastRow() <= 1) { return { msgs: [lineText_('ไม่มีร่างรับสินค้า')], log: 'ไม่มีร่าง' }; }
-  var v = sh.getRange(2, 1, sh.getLastRow() - 1, H_LINE_RECV.length).getValues(), ix = null, first = null, wait = [], done = [];
+  var v = sh.getRange(2, 1, sh.getLastRow() - 1, H_LINE_RECV.length).getValues(), ix = null, first = null, firstQ = null, wait = [], done = [];
   for (var i = v.length - 1; i >= 0; i--) {
     var o = lineRecvRowToObj_(v[i]);
     if (id) {
@@ -563,7 +609,7 @@ function laAsk_(cfg, id) {
     } else if (o.status !== LINE_RECV_ST_WAIT || !o.v2) { continue; }   // ร่างรุ่นเก่า (ก่อน @263) ไม่ถาม — ตรวจในหน้าเว็บ
     ix = ix || pp30ProdIndex_();
     var q = laNextQuestion_(cfg, o, ix);
-    if (q) { wait.push(o); if (!first) { first = q; } } else { done.push(o); }
+    if (q) { wait.push(o); if (!first) { first = q; firstQ = o._q; } } else { done.push(o); }
   }
   if (id && !first && !done.length) { return { msgs: [lineText_('ไม่พบร่าง ' + id)], log: 'ไม่พบร่าง' }; }
   var T = [];
@@ -580,7 +626,7 @@ function laAsk_(cfg, id) {
   }
   var msgs = [lineText_(T.join('\n'))];
   if (first) { msgs.push(first); }
-  return { msgs: msgs, log: 'ค้างคำถาม ' + wait.length + ' · รอบันทึก ' + done.length };
+  return { msgs: msgs, log: 'ค้างคำถาม ' + wait.length + ' · รอบันทึก ' + done.length, pend: firstQ, clear: !firstQ };
 }
 
 // ── รันใน Editor: ร่างที่ค้าง ซึ่ง OCR เอาชื่อร้านเรามาใส่ช่องผู้ขาย → ย้ายเป็นผู้ซื้อ + ตั้งกิจการ ──────
