@@ -593,3 +593,55 @@ function lineRecvTestFile(fileId) {
   lineRecvAppend_(lineRecvSheet_(), dr);
   Logger.log(lineRecvSummary_(cfg, dr, null));
 }
+
+// ── ตรวจ/ตั้ง webhook ของ OA ที่ใช้ LINE_CHANNEL_TOKEN (OA "รายงานยอดเงิน") — ไม่ต้องล็อกอิน LINE Developers ──
+// lineBotCheck() = ดูอย่างเดียว: ชื่อบอท · webhook ชี้ไปไหน · เปิดใช้อยู่ไหม
+// lineBotSetWebhook() = ตั้ง webhook ให้ชี้มาที่เว็บแอป KLH (จำ URL เดิมไว้ใน Script Properties: LINE_WEBHOOK_BEFORE)
+// ผลทุกครั้งลงชีต LINE_BOT_CHECK · ปุ่ม "Use webhook" เปิด/ปิดผ่าน API ไม่ได้ ต้องกดในคอนโซล
+var KLH_EXEC_URL = 'https://script.google.com/macros/s/AKfycbzNrUw3x0WgzHuf2gc3Rnst84uh7WHNEMLJVeR0EKQnRjIOc4b1_dUfe0zUfPqGh11A/exec';
+function lineBotGet_(token, path) {
+  var r = UrlFetchApp.fetch('https://api.line.me' + path, { muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + token } });
+  var j = {};
+  try { j = JSON.parse(r.getContentText() || '{}'); } catch (e) {}
+  j._http = r.getResponseCode();
+  return j;
+}
+function lineBotReport_(step, obj) {
+  Logger.log(step + ' ' + JSON.stringify(obj));
+  try {
+    var s = apOcrSheet_('LINE_BOT_CHECK', ['TIME', 'STEP', 'RESULT']);
+    var r = s.getLastRow() + 1;
+    s.getRange(r, 1, 1, 3).setNumberFormat('@').setValues([[lineRecvNow_('yyyy-MM-dd HH:mm:ss'), step, JSON.stringify(obj).substring(0, 2000)]]);
+  } catch (e) { Logger.log('lineBotReport_ ' + e); }
+  return obj;
+}
+function lineBotCheck() {
+  var token = getConfig().LINE_CHANNEL_TOKEN;
+  if (!token) { return lineBotReport_('ตรวจ', { ok: false, err: 'ไม่พบ LINE_CHANNEL_TOKEN ใน CONFIG' }); }
+  var info = lineBotGet_(token, '/v2/bot/info');
+  var wh = lineBotGet_(token, '/v2/bot/channel/webhook/endpoint');
+  var ep = String(wh.endpoint || '');
+  return lineBotReport_('ตรวจ', {
+    ok: info._http === 200, bot: info.displayName || '', basicId: info.basicId || '', chatMode: info.chatMode || '',
+    tokenHttp: info._http, webhook: ep, webhookOn: wh.active, pointsToKlh: ep.split('?')[0] === KLH_EXEC_URL
+  });
+}
+function lineBotSetWebhook() {
+  var token = getConfig().LINE_CHANNEL_TOKEN;
+  if (!token) { return lineBotReport_('ตั้ง webhook', { ok: false, err: 'ไม่พบ LINE_CHANNEL_TOKEN ใน CONFIG' }); }
+  var before = String(lineBotGet_(token, '/v2/bot/channel/webhook/endpoint').endpoint || '');
+  if (before && before.split('?')[0] !== KLH_EXEC_URL) {
+    PropertiesService.getScriptProperties().setProperty('LINE_WEBHOOK_BEFORE', before);   // ไว้ย้อนกลับ
+  }
+  var put = UrlFetchApp.fetch('https://api.line.me/v2/bot/channel/webhook/endpoint', {
+    method: 'put', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + token }, payload: JSON.stringify({ endpoint: KLH_EXEC_URL })
+  });
+  var test = {};
+  try { test = JSON.parse(lineApi_(token, '/v2/bot/channel/webhook/test', { endpoint: KLH_EXEC_URL }).getContentText() || '{}'); } catch (e) { test = { err: String(e) }; }
+  var after = lineBotGet_(token, '/v2/bot/channel/webhook/endpoint');
+  return lineBotReport_('ตั้ง webhook', {
+    ok: put.getResponseCode() === 200, before: before, after: after.endpoint || '', webhookOn: after.active,
+    putHttp: put.getResponseCode(), test: test
+  });
+}

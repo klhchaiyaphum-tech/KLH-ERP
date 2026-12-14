@@ -508,11 +508,143 @@ function saveInvoice(d) {
       });
     } catch(e2) { wms = { ok: false, msg: e2.message }; }
 
+    // ── จำชื่อตามบิล → สินค้า/ผู้ขาย + หาแถวที่ราคาเปลี่ยน (พังก็ไม่ให้การบันทึกหลักล้ม) ──
+    var mem = { prod: 0, sup: false }, priceChanges = [];
+    try { mem = ocrRememberOnSave_(d); } catch(e3) { Logger.log('ocrRememberOnSave_ ' + e3); }
+    try { priceChanges = ocrPriceChanges_(d); } catch(e4) { Logger.log('ocrPriceChanges_ ' + e4); }
+
     if (d.lineDraftId) lineRecvMarkSaved_(d.lineDraftId, d.recvNo);
     lock.releaseLock();
-    return { ok: true, recvNo: d.recvNo, wms: wms };
+    return { ok: true, recvNo: d.recvNo, wms: wms, mem: mem, priceChanges: priceChanges };
   } catch(e) {
     return { ok: false, msg: e.message || String(e) };
+  }
+}
+
+// ── จำชื่อตามบิล ตอนกดบันทึก ─────────────────────────────────
+// ทุกแถวที่มีบาร์โค้ด + ชื่อตามบิล → PRODUCT_ALIAS (แถวที่ระบบจับให้แล้วคนกดบันทึก = คนยืนยันแล้ว)
+// ชื่อหัวบิลที่ผู้ขายใช้ (OCR) ≠ ชื่อในทะเบียนเจ้าหนี้ → SUPPLIER_ALIAS (เก็บทุกชื่อที่ผู้ขายเปิดบิลมา)
+function ocrRememberOnSave_(d) {
+  var out = { prod: 0, sup: false };
+  var sup = String(d.supplierCode || '').trim();
+  var todo = [], seen = {};
+  (d.items || []).forEach(function(it) {
+    var nm = String(it.ocrName || '').trim(), bc = String(it.barcode || '').trim();
+    if (!nm || !bc) { return; }
+    var k = ocrProdKey_(sup, nm);
+    if (seen[k]) { return; }
+    seen[k] = 1;
+    todo.push({ k: k, nm: nm, bc: bc });
+  });
+  if (todo.length) {
+    var s = ocrAliasSheet_(), idx = {};
+    if (s.getLastRow() > 1) {
+      s.getRange(2, 1, s.getLastRow() - 1, 3).getValues().forEach(function(r, i) {
+        idx[ocrProdKey_(r[0], r[1])] = { row: i + 2, bc: String(r[2]) };
+      });
+    }
+    var stamp = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd HH:mm'), add = [];
+    todo.forEach(function(t) {
+      var ex = idx[t.k];
+      if (ex) {
+        if (ex.bc !== t.bc) { s.getRange(ex.row, 3).setNumberFormat('@').setValue(t.bc); out.prod++; }
+      } else {
+        add.push([sup, t.nm, t.bc, stamp]);
+      }
+    });
+    if (add.length) {
+      var r0 = s.getLastRow() + 1;
+      s.getRange(r0, 3, add.length, 1).setNumberFormat('@');   // บาร์โค้ดขึ้นต้น 0 ไม่ให้หาย
+      s.getRange(r0, 1, add.length, 4).setValues(add);
+      out.prod += add.length;
+    }
+  }
+  var hn = String(d.supOcrName || '').trim();
+  if (sup && hn && apNorm_(hn) !== apNorm_(d.supplierName || '')) {
+    var a = apSaveAlias(hn, sup);
+    out.sup = !!(a && a.ok);
+  }
+  return out;
+}
+
+// "1*10" · "1*20ถุง" · "ลัง/5กล่อง" · 12 → ตัวคูณ (ไม่รู้ = 1)
+function ocrMultNum_(t) {
+  var s = String(t === null || t === undefined ? '' : t);
+  var m = s.match(/\*\s*(\d+(?:\.\d+)?)/);
+  if (m) { return Number(m[1]) || 1; }
+  var x = Number(s.replace(/[^\d.]/g, ''));
+  return x > 0 ? x : 1;
+}
+
+// เทียบราคาในบิลกับทุนซื้อ KLH DATA คอลัมน์ I → รายการที่ราคาเปลี่ยน / ยังไม่มีทุน / ทุนเขียนเป็นตัวหนังสือ
+// ฐานเก็บราคาไม่เหมือนกันทุกตัว (ต่อลังบ้าง ต่อชิ้นบ้าง) → เลือกแบบหาร/ไม่หารที่ใกล้ทุนเดิมกว่า · ต่างเกิน 40% = หน่วยอาจไม่ตรง
+function ocrPriceChanges_(d) {
+  var list = [];
+  var items = (d.items || []).filter(function(it) { return String(it.barcode || '').trim() && Number(it.unitPrice) > 0; });
+  if (!items.length) { return list; }
+  var s = klhDataSheet_(), n = s.getLastRow() - 1;
+  if (n < 1) { return list; }
+  var map = {};
+  s.getRange(2, 1, n, 9).getValues().forEach(function(r, i) {
+    var bc = String(r[0] || '').trim();
+    if (bc && !map[bc]) { map[bc] = { row: i + 2, name: String(r[1] || ''), mult: ocrMultNum_(r[4]), buyRaw: r[8] }; }
+  });
+  var seen = {};
+  items.forEach(function(it) {
+    var bc = String(it.barcode).trim(), p = map[bc];
+    if (!p || seen[bc]) { return; }
+    seen[bc] = 1;
+    var raw = p.buyRaw;
+    var isTxt = typeof raw === 'string' && /[^\d.,\s]/.test(raw);
+    var old = Number(String(raw === null || raw === undefined ? '' : raw).replace(/[^\d.]/g, '')) || 0;
+    var price = Number(it.unitPrice), cand = price, basis = 'ต่อ' + (it.unit || 'หน่วยในบิล');
+    if (old > 0 && p.mult > 1 && Math.abs(Math.log(price / p.mult / old)) < Math.abs(Math.log(price / old))) {
+      cand = price / p.mult; basis = 'ต่อหน่วยย่อย (÷' + p.mult + ')';
+    }
+    var pct = old > 0 ? Math.round((cand - old) / old * 1000) / 10 : null;
+    if (pct !== null && Math.abs(pct) < 0.5 && !isTxt) { return; }   // ราคาเท่าเดิม
+    list.push({ barcode: bc, row: p.row, name: p.name, billName: String(it.ocrName || it.productName || ''),
+                old: old, oldTxt: isTxt ? String(raw) : '', neu: Math.round(cand * 100) / 100,
+                pct: pct, basis: basis, unsure: pct !== null && Math.abs(pct) > 40 });
+  });
+  return list;
+}
+
+function ocrPriceHistSheet_(ss) {
+  var h = ss.getSheetByName('PRICE_HISTORY');
+  if (!h) {
+    h = ss.insertSheet('PRICE_HISTORY');
+    h.getRange(1, 1, 1, 10).setValues([['DATE','BARCODE','NAME','OLD_COST','NEW_COST','OLD_RETAIL','NEW_RETAIL','USER','ENTITY','REMARK']])
+      .setBackground('#880E4F').setFontColor('#fff').setFontWeight('bold');
+    h.setFrozenRows(1);
+  }
+  return h;
+}
+
+// ผู้ใช้ติ๊กในป๊อปอัปหลังบันทึก → แก้ทุนซื้อ (I) + วันที่อัปเดต (Y) · ราคาขายไม่แตะ · ลง PRICE_HISTORY ทุกตัว (ย้อนดูได้)
+function ocrApplyBuyPrices(list, recvNo, entity) {
+  var lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+    var s = klhDataSheet_(), h = ocrPriceHistSheet_(SpreadsheetApp.openById(SHEET_ID));
+    var now = new Date(), user = Session.getActiveUser().getEmail(), logs = [];
+    (list || []).forEach(function(x) {
+      var row = Number(x.row), nv = Number(x.neu);
+      if (!row || !(nv > 0)) { return; }
+      if (String(s.getRange(row, 1).getValue()).trim() !== String(x.barcode || '').trim()) { return; }   // แถวเลื่อน → ไม่แก้มั่ว
+      var ov = s.getRange(row, 9).getValue();
+      s.getRange(row, 9).setValue(nv);
+      s.getRange(row, 25).setValue(now);
+      var why = x.pct === null || x.pct === undefined ? 'ตั้งทุนครั้งแรก' : ((x.pct > 0 ? '+' : '') + x.pct + '%');
+      logs.push([now, String(x.barcode), String(x.name || ''), String(ov), nv.toFixed(2), '', '', user,
+                 (entity || '') + ' | ' + (recvNo || ''), 'ทุนซื้อ (I) จากบิล ' + why]);
+    });
+    if (logs.length) { h.getRange(h.getLastRow() + 1, 1, logs.length, 10).setValues(logs); }
+    lock.releaseLock();
+    return { ok: true, n: logs.length };
+  } catch(e) {
+    try { lock.releaseLock(); } catch(e2) {}
+    return { ok: false, msg: String(e) };
   }
 }
 

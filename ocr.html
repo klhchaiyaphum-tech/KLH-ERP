@@ -1210,7 +1210,8 @@ function doSave() {
       unit:        document.getElementById('punit-'+rowId).value,
       unitPrice:   price,
       costPerUnit: costPer,                  // landed cost after FOC
-      lineTotal:   total
+      lineTotal:   total,
+      ocrName:     _ocrNameByRow[rowId] || (nameEl ? nameEl.value : '')   // ชื่อตามบิล → จำ alias ตอนบันทึก
     });
   }
 
@@ -1233,7 +1234,8 @@ function doSave() {
     note:         note,
     items:        items,
     skipWms:      document.getElementById('fSkipWms') ? document.getElementById('fSkipWms').checked : false,
-    lineDraftId:  _lineDraftId || ''
+    lineDraftId:  _lineDraftId || '',
+    supOcrName:   _ocrSupName || ''   // ชื่อหัวบิลที่ผู้ขายใช้ → จำเข้า SUPPLIER_ALIAS
   };
 
   // ร่างจาก LINE: เตือนก่อนถ้ายังขาดกิจการ/ผู้ขาย หรือมีสินค้าที่ยังไม่จับคู่ (จะไม่เข้าคลัง)
@@ -1266,9 +1268,72 @@ function doSaveSend_(payload) {
       setStep(3);
       showPanel('panelDone');
       showDonePanelWithWms(payload);  // ← แสดง WMS batch receive
+      if (res.priceChanges && res.priceChanges.length) showPriceChangePopup_(res.priceChanges, payload, res.mem);
+      else if (res.mem && (res.mem.prod || res.mem.sup)) {
+        Swal.fire({ toast:true, position:'top-end', timer:3500, showConfirmButton:false, icon:'success',
+          title:'🧠 จำชื่อตามบิลแล้ว ' + (res.mem.prod || 0) + ' รายการ' + (res.mem.sup ? ' + ชื่อหัวบิลผู้ขาย' : '') });
+      }
     })
     .withFailureHandler(function(e) { hideLoading(); alert('Error: ' + e); })
     .saveInvoice(payload);
+}
+
+// ── หลังบันทึก: ป๊อปอัปราคาทุนเปลี่ยน → ติ๊กเลือกตัวที่จะอัปเดตทุนซื้อ (I) ใน KLH DATA ──
+function ocrEsc_(s) {
+  return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function(c) {
+    return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c];
+  });
+}
+function showPriceChangePopup_(list, payload, mem) {
+  var fmt = function(n) { return Number(n || 0).toLocaleString('th-TH', { minimumFractionDigits:2, maximumFractionDigits:2 }); };
+  var rows = list.map(function(x, i) {
+    var tag, color, checked;
+    if (x.pct === null) { tag = 'ยังไม่มีทุน'; color = '#1565C0'; checked = true; }
+    else if (x.unsure) { tag = (x.pct > 0 ? '+' : '') + x.pct + '% ⚠️หน่วยอาจไม่ตรง'; color = '#E65100'; checked = false; }
+    else if (x.pct > 0) { tag = '▲ +' + x.pct + '%'; color = '#C62828'; checked = true; }
+    else if (x.pct < 0) { tag = '▼ ' + x.pct + '%'; color = '#2E7D32'; checked = true; }
+    else { tag = 'ทุนเดิมเป็นตัวหนังสือ'; color = '#6A1B9A'; checked = true; }
+    var oldShow = x.oldTxt ? ('"' + ocrEsc_(x.oldTxt) + '"') : (x.old ? fmt(x.old) : '—');
+    return '<tr style="border-bottom:1px solid #eee">'
+      + '<td style="padding:6px 4px;text-align:center"><input type="checkbox" class="pcChk" data-i="' + i + '"' + (checked ? ' checked' : '') + '></td>'
+      + '<td style="padding:6px 4px;text-align:left"><b>' + ocrEsc_(x.name) + '</b>'
+      + (x.billName && x.billName !== x.name ? '<br><span style="color:#888;font-size:.78rem">บิล: ' + ocrEsc_(x.billName) + '</span>' : '')
+      + '<br><span style="color:#888;font-size:.72rem">' + ocrEsc_(x.barcode) + ' · ' + ocrEsc_(x.basis) + '</span></td>'
+      + '<td style="padding:6px 4px;text-align:right;white-space:nowrap">' + oldShow + '</td>'
+      + '<td style="padding:6px 4px;text-align:right;white-space:nowrap"><b>' + fmt(x.neu) + '</b></td>'
+      + '<td style="padding:6px 4px;text-align:right;white-space:nowrap;color:' + color + ';font-weight:600">' + tag + '</td></tr>';
+  }).join('');
+  var memLine = (mem && (mem.prod || mem.sup))
+    ? '<div style="font-size:.8rem;color:#2E7D32;margin-bottom:6px">🧠 จำชื่อตามบิลแล้ว ' + (mem.prod || 0) + ' รายการ' + (mem.sup ? ' + ชื่อหัวบิลผู้ขาย' : '') + ' — ครั้งหน้าจับคู่ให้เอง</div>' : '';
+  Swal.fire({
+    title: '💰 ราคาทุนเปลี่ยน ' + list.length + ' รายการ',
+    width: 760,
+    html: memLine
+      + '<div style="max-height:52vh;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:.85rem">'
+      + '<thead><tr style="background:#FFF3E0"><th></th><th style="text-align:left;padding:6px 4px">สินค้า</th>'
+      + '<th style="text-align:right;padding:6px 4px">ทุนเดิม</th><th style="text-align:right;padding:6px 4px">ในบิล</th><th></th></tr></thead>'
+      + '<tbody>' + rows + '</tbody></table></div>'
+      + '<div style="font-size:.75rem;color:#888;margin-top:8px;text-align:left">ติ๊ก = แก้ทุนซื้อ (คอลัมน์ I) ใน KLH DATA ให้เป็นราคาในบิล · ราคาขายไม่เปลี่ยน · ทุกการแก้ลง PRICE_HISTORY ย้อนดูได้</div>',
+    showCancelButton: true,
+    confirmButtonText: 'อัปเดตทุนที่ติ๊ก',
+    cancelButtonText: 'ไว้ก่อน',
+    preConfirm: function() {
+      var pick = [];
+      Array.prototype.forEach.call(document.querySelectorAll('.pcChk'), function(c) { if (c.checked) pick.push(list[Number(c.getAttribute('data-i'))]); });
+      return pick;
+    }
+  }).then(function(r) {
+    if (!r.isConfirmed || !r.value || !r.value.length) return;
+    showLoading('กำลังอัปเดตทุน...');
+    google.script.run
+      .withSuccessHandler(function(res) {
+        hideLoading();
+        if (res && res.ok) Swal.fire({ icon:'success', title:'อัปเดตทุนแล้ว ' + res.n + ' รายการ', timer:2200, showConfirmButton:false });
+        else Swal.fire('อัปเดตไม่สำเร็จ', res ? res.msg : 'null response', 'error');
+      })
+      .withFailureHandler(function(e) { hideLoading(); Swal.fire('Error', String(e), 'error'); })
+      .ocrApplyBuyPrices(r.value, payload.recvNo, payload.entity);
+  });
 }
 
 // ── History ───────────────────────────────────────────────────

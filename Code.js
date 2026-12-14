@@ -637,7 +637,8 @@ function doPost(e) {
                    'getOrderBoard','setOrderFulfill','setOrderPaid','getOrderForPick','getShiftSummary',
                    'getAllPromotions','savePromotion','deletePromotion',
                    'getArByCustomer','payArEntry','getArAlerts','receiveArPayment','getSalesHistory',
-                   'getReceiptConfig','saveReceiptConfig'];
+                   'getReceiptConfig','saveReceiptConfig',
+                   'lineBotCheck'];   // อ่านอย่างเดียว: ชื่อบอท + webhook ชี้ไปไหน
     var out = { ok:false, msg:'fn ไม่อนุญาต: ' + body.fn };
     try {
       if (allowed.indexOf(body.fn) >= 0 && typeof globalThis[body.fn] === 'function') {
