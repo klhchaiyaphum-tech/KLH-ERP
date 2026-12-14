@@ -636,6 +636,16 @@ function ocrApplyBuyPrices(list, recvNo, entity) {
       var ov = rv[8];
       try { var sg = spSuggest_(rv, row, ov, nv); if (sg) { sell.push(sg); } } catch(eS) { Logger.log('spSuggest_ ' + eS); }
       s.getRange(row, 9).setValue(nv);
+      // ทุนอ้างอิง Z/AA (ทุนจริงหลังแถม+VAT = ฐานคิด % กำไร) ขยับตามสัดส่วนทุนใหม่ → รอบหน้าคิดกำไรถูก
+      var ovn = (typeof ov === 'number') ? ov : (/[^\d.,\s]/.test(String(ov)) ? 0 : Number(String(ov).replace(/,/g, '')) || 0);
+      if (ovn > 0) {
+        [26, 27].forEach(function(c) {
+          var z = rv[c - 1], zn = spNum_(z);
+          if (!(zn > 0)) { return; }
+          var nz = Math.round(zn * nv / ovn * 100) / 100;
+          s.getRange(row, c).setValue((typeof z === 'string' && /[^\d.,\s]/.test(z)) ? z.replace(/\d[\d,]*(?:\.\d+)?/, String(nz)) : nz);
+        });
+      }
       s.getRange(row, 25).setValue(now);
       var why = x.pct === null || x.pct === undefined ? 'ตั้งทุนครั้งแรก' : ((x.pct > 0 ? '+' : '') + x.pct + '%');
       logs.push([now, String(x.barcode), String(x.name || ''), String(ov), nv.toFixed(2), '', '', user,
