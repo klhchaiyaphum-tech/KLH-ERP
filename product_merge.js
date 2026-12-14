@@ -152,3 +152,42 @@ function productCostApply() {
     lock.releaseLock();
   }
 }
+
+// ── ผู้ใช้อนุมัติในแชต 14 ธ.ค. 69 (รอบ 2) ────────────────────────────────────
+//  1) จำชื่อในบิลสุขเกษม → ITEM-0611 (ทั้งชื่อที่ระบบอ่านได้ และชื่อที่พิมพ์จริงบนบิล)
+//  2) ใส่เลขภาษีสุขเกษม (ถ้าช่องยังว่าง)
+//  3) F&G: แก้ทุน I ให้เป็นฐานเดียวกับทุนเดิม (ราคาต่อถุงที่จ่ายเงิน ก่อนหักของแถม) 31.15 → 37.38
+//  4) ทุนอ้างอิง Z/AA (ทุนจริงหลังหักแถม+VAT) ของ F&G และเอสที ให้เป็นทุนใหม่
+//  5) ราคาขายตาม % กำไรเดิม (ราคาขาย ÷ ทุนอ้างอิงเดิม): F&G ปลีก 38 ส่ง 353 · เอสที ปลีก 53
+function dataFixApproved20261214() {
+  var out = [];
+  ['ลิตเติ้ลมายองเนส 870 ก. (1x12 ถุง)', 'ลิลลี่มายองเนส 870 ก. (1x12 ถุง)'].forEach(function(nm) {
+    out.push('alias ' + nm + ' → ' + JSON.stringify(ocrSaveProductAlias('VEND-088', nm, 'ITEM-0611')));
+  });
+  var ss = SpreadsheetApp.openById(SHEET_ID), sm = ss.getSheetByName('SUPPLIER_MASTER');
+  var sv = sm.getDataRange().getValues(), cTax = sv[0].indexOf('TAX_ID');
+  for (var i = 1; i < sv.length; i++) {
+    if (String(sv[i][0]).trim() === 'VEND-088' && cTax >= 0) {
+      if (String(sv[i][cTax]).trim() === '') { sm.getRange(i + 1, cTax + 1).setNumberFormat('@').setValue('0105524019308'); out.push('TAX_ID VEND-088 ใส่แล้ว'); }
+      else { out.push('TAX_ID VEND-088 มีอยู่แล้ว: ' + sv[i][cTax]); }
+    }
+  }
+  var s = ss.getSheetByName('KLH DATA'), a = s.getRange(1, 1, s.getLastRow(), 27).getValues(), rowOf = {};
+  for (var j = 1; j < a.length; j++) { var bc = String(a[j][0]).trim(); if (bc === 'ITEM-0621' || bc === 'ITEM-0622') { rowOf[bc] = j; } }
+  var h = ocrPriceHistSheet_(ss), now = new Date(), user = Session.getActiveUser().getEmail();
+  var fg = rowOf['ITEM-0622'], st = rowOf['ITEM-0621'];
+  if (fg && Math.abs(Number(a[fg][8]) - 31.15) < 0.005) {
+    s.getRange(fg + 1, 9).setValue(37.38);
+    h.appendRow([now, 'ITEM-0622', String(a[fg][1]), '31.15', '37.38', '', '', user, '',
+      'แก้ฐานทุน: ต่อถุงที่จ่ายเงินก่อนหักแถม (3,738.32 ÷ 100 ถุง) ให้ตรงกับทุนเดิม 29.72 · ทุนจริงหลังหักแถม 10+2 รวม VAT 26.50 → 33.33/ถุง (+25.8%)']);
+    out.push('F&G ทุน I 31.15 → 37.38');
+  } else if (fg) { out.push('F&G ทุน I ตอนนี้ ' + a[fg][8] + ' ไม่ใช่ 31.15 → ข้าม'); }
+  if (fg) { s.getRange(fg + 1, 26).setValue('ลัง 333.33'); s.getRange(fg + 1, 27).setValue(33.33); out.push('F&G ทุนอ้างอิง ลัง 265→333.33 · ถุง 26.50→33.33'); }
+  if (st) { s.getRange(st + 1, 26).setValue('ลัง 475'); s.getRange(st + 1, 27).setValue(47.5); out.push('เอสที ทุนอ้างอิง ลัง 450→475 · ถุง 45→47.50'); }
+  var list = [];
+  if (fg) { list.push({ row: fg + 1, barcode: 'ITEM-0622', wNew: 38, uNew: 353 }); }
+  if (st) { list.push({ row: st + 1, barcode: 'ITEM-0621', wNew: 53, uNew: 0 }); }
+  out.push('ราคาขาย ' + JSON.stringify(ocrApplySellPrices(list, 'ตาม % กำไรเดิม · บิลเพียวสแควร์ 331718')));
+  Logger.log(out.join('\n'));
+  return out;
+}
