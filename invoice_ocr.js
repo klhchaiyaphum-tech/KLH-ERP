@@ -627,12 +627,14 @@ function ocrApplyBuyPrices(list, recvNo, entity) {
   try {
     lock.waitLock(10000);
     var s = klhDataSheet_(), h = ocrPriceHistSheet_(SpreadsheetApp.openById(SHEET_ID));
-    var now = new Date(), user = Session.getActiveUser().getEmail(), logs = [];
+    var now = new Date(), user = Session.getActiveUser().getEmail(), logs = [], sell = [];
     (list || []).forEach(function(x) {
       var row = Number(x.row), nv = Number(x.neu);
       if (!row || !(nv > 0)) { return; }
-      if (String(s.getRange(row, 1).getValue()).trim() !== String(x.barcode || '').trim()) { return; }   // แถวเลื่อน → ไม่แก้มั่ว
-      var ov = s.getRange(row, 9).getValue();
+      var rv = s.getRange(row, 1, 1, 33).getValues()[0];
+      if (String(rv[0]).trim() !== String(x.barcode || '').trim()) { return; }   // แถวเลื่อน → ไม่แก้มั่ว
+      var ov = rv[8];
+      try { var sg = spSuggest_(rv, row, ov, nv); if (sg) { sell.push(sg); } } catch(eS) { Logger.log('spSuggest_ ' + eS); }
       s.getRange(row, 9).setValue(nv);
       s.getRange(row, 25).setValue(now);
       var why = x.pct === null || x.pct === undefined ? 'ตั้งทุนครั้งแรก' : ((x.pct > 0 ? '+' : '') + x.pct + '%');
@@ -641,7 +643,7 @@ function ocrApplyBuyPrices(list, recvNo, entity) {
     });
     if (logs.length) { h.getRange(h.getLastRow() + 1, 1, logs.length, 10).setValues(logs); }
     lock.releaseLock();
-    return { ok: true, n: logs.length };
+    return { ok: true, n: logs.length, sell: sell };   // sell = ราคาขายแนะนำ (ยังไม่เขียน รอผู้ใช้ยืนยัน)
   } catch(e) {
     try { lock.releaseLock(); } catch(e2) {}
     return { ok: false, msg: String(e) };

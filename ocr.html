@@ -1328,11 +1328,65 @@ function showPriceChangePopup_(list, payload, mem) {
     google.script.run
       .withSuccessHandler(function(res) {
         hideLoading();
-        if (res && res.ok) Swal.fire({ icon:'success', title:'อัปเดตทุนแล้ว ' + res.n + ' รายการ', timer:2200, showConfirmButton:false });
+        if (res && res.ok && res.sell && res.sell.length) showSellPricePopup_(res.sell, res.n, payload.recvNo);
+        else if (res && res.ok) Swal.fire({ icon:'success', title:'อัปเดตทุนแล้ว ' + res.n + ' รายการ', timer:2200, showConfirmButton:false });
         else Swal.fire('อัปเดตไม่สำเร็จ', res ? res.msg : 'null response', 'error');
       })
       .withFailureHandler(function(e) { hideLoading(); Swal.fire('Error', String(e), 'error'); })
       .ocrApplyBuyPrices(r.value, payload.recvNo, payload.entity);
+  });
+}
+
+// ── หลังอัปเดตทุน: ราคาขายแนะนำ (คง % กำไรเดิม ปัดขึ้นบาทเต็ม) → แก้ตัวเลขได้ → ติ๊กยืนยัน ──
+function showSellPricePopup_(list, nCost, ref) {
+  var fmt = function(n) { return Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits:2 }); };
+  var inp = 'width:78px;padding:4px 6px;border:1px solid #ccc;border-radius:6px;text-align:right;font-weight:700';
+  var rows = list.map(function(x, i) {
+    var loss = x.retailLoss || x.wholeLoss;
+    var warn = loss ? '<br><span style="color:#C62828;font-size:.75rem;font-weight:600">⚠️ ยังต่ำกว่าทุน (รวม VAT: ปลีก ' + fmt(x.costSmallVat)
+      + (x.mult > 1 ? ' · ส่ง ' + fmt(x.costBigVat) : '') + ') — ใส่ราคาเอง</span>' : '';
+    var cellW = x.wOld > 0 ? fmt(x.wOld) + ' → <input class="spW" data-i="' + i + '" type="number" step="0.25" value="' + x.wNew + '" style="' + inp + '">' : '—';
+    var cellU = x.uOld > 0 ? fmt(x.uOld) + ' → <input class="spU" data-i="' + i + '" type="number" step="0.25" value="' + x.uNew + '" style="' + inp + '">' : '—';
+    return '<tr style="border-bottom:1px solid #eee' + (loss ? ';background:#FFEBEE' : '') + '">'
+      + '<td style="padding:6px 4px;text-align:center"><input type="checkbox" class="spChk" data-i="' + i + '"' + (loss ? '' : ' checked') + '></td>'
+      + '<td style="padding:6px 4px;text-align:left"><b>' + ocrEsc_(x.name) + '</b><br><span style="color:#888;font-size:.72rem">'
+      + ocrEsc_(x.barcode) + ' · ทุน ' + (x.pct > 0 ? '+' : '') + x.pct + '%</span>' + warn + '</td>'
+      + '<td style="padding:6px 4px;text-align:right;white-space:nowrap">' + cellW + '</td>'
+      + '<td style="padding:6px 4px;text-align:right;white-space:nowrap">' + cellU + (x.unitBig ? '<br><span style="color:#888;font-size:.72rem">ต่อ' + ocrEsc_(x.unitBig) + '</span>' : '') + '</td></tr>';
+  }).join('');
+  Swal.fire({
+    title: '🏷️ ราคาขายแนะนำ ' + list.length + ' รายการ',
+    width: 780,
+    html: '<div style="font-size:.8rem;color:#2E7D32;margin-bottom:6px">✅ อัปเดตทุนแล้ว ' + nCost + ' รายการ · ระบบคิดราคาขายใหม่ให้ (คง % กำไรเดิม ปัดขึ้นบาทเต็ม)</div>'
+      + '<div style="max-height:52vh;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:.85rem">'
+      + '<thead><tr style="background:#E8F5E9"><th></th><th style="text-align:left;padding:6px 4px">สินค้า</th>'
+      + '<th style="text-align:right;padding:6px 4px">ปลีก เดิม → ใหม่</th><th style="text-align:right;padding:6px 4px">ส่ง เดิม → ใหม่</th></tr></thead>'
+      + '<tbody>' + rows + '</tbody></table></div>'
+      + '<div style="font-size:.75rem;color:#888;margin-top:8px;text-align:left">แก้ตัวเลขในช่องได้ · ติ๊ก = เปลี่ยนราคาขายจริงที่เครื่องขายใช้ · ลง PRICE_HISTORY + แจ้งกลุ่มไลน์ให้เปลี่ยนป้าย</div>',
+    showCancelButton: true,
+    confirmButtonText: 'เปลี่ยนราคาขายที่ติ๊ก',
+    cancelButtonText: 'ยังไม่เปลี่ยน',
+    preConfirm: function() {
+      var pick = [];
+      Array.prototype.forEach.call(document.querySelectorAll('.spChk'), function(c) {
+        if (!c.checked) return;
+        var i = Number(c.getAttribute('data-i')), x = list[i];
+        var w = document.querySelector('.spW[data-i="' + i + '"]'), u = document.querySelector('.spU[data-i="' + i + '"]');
+        pick.push({ row: x.row, barcode: x.barcode, wNew: w ? Number(w.value) || 0 : 0, uNew: u ? Number(u.value) || 0 : 0 });
+      });
+      return pick;
+    }
+  }).then(function(r) {
+    if (!r.isConfirmed || !r.value || !r.value.length) return;
+    showLoading('กำลังเปลี่ยนราคาขาย...');
+    google.script.run
+      .withSuccessHandler(function(res) {
+        hideLoading();
+        if (res && res.ok) Swal.fire({ icon:'success', title:'เปลี่ยนราคาขายแล้ว ' + res.n + ' รายการ', text:'แจ้งกลุ่มไลน์ให้เปลี่ยนป้ายแล้ว', timer:2600, showConfirmButton:false });
+        else Swal.fire('เปลี่ยนราคาไม่สำเร็จ', res ? res.msg : 'null response', 'error');
+      })
+      .withFailureHandler(function(e) { hideLoading(); Swal.fire('Error', String(e), 'error'); })
+      .ocrApplySellPrices(r.value, ref || '');
   });
 }
 
