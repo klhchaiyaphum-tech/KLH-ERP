@@ -81,6 +81,18 @@ function laCands_(ix, sup, it, n) {
   sc.sort(function(a, b) { return b.d - a.d; });
   return sc.slice(0, n).map(function(x) { return x.p; });
 }
+function laOtherCands_(ix, sup, it, n) {
+  if (!sup) { return []; }
+  var gb = pp30Grams_(it.name), sc = [];
+  ix.prods.forEach(function(p) {
+    if (!p.bc || p.sup === sup) { return; }
+    if (!p.gr) { p.gr = pp30Grams_(p.name); }
+    var d = pp30Dice_(gb, p.gr);
+    if (d >= 0.35) { sc.push({ p: p, d: d }); }
+  });
+  sc.sort(function(a, b) { return b.d - a.d; });
+  return sc.slice(0, n).map(function(x) { return x.p; });
+}
 function laSupCands_(dr, supIdx, n) {
   var gb = pp30Grams_(apOcrNorm_(dr.supOcr)), sc = [];
   supIdx.list.forEach(function(s) { var d = pp30Dice_(gb, pp30Grams_(s.norm)); if (d >= 0.2) { sc.push({ s: s, d: d }); } });
@@ -333,8 +345,12 @@ function laNextQuestion_(cfg, dr, ix) {
       var m = String(a).match(/^(\S+)\s+(.*?)\s*\((\d+)%\)$/);
       if (m && cs.length < 3 && !cs.some(function(x) { return x.bc === m[1]; })) { cs.push({ bc: m[1], name: m[2], tag: '' }); }
     });
+    ix = ix || pp30ProdIndex_();
+    // ตัวที่ชื่อใกล้จากทั้งคลัง (ไม่ใช่สินค้าของผู้ขายนี้) — บางตัวลงทะเบียนจาก POS ไม่มีรหัสผู้ขาย
+    laOtherCands_(ix, dr.supCode, it, 2).forEach(function(p) {
+      if (cs.length < 5 && !cs.some(function(x) { return x.bc === p.bc; })) { cs.push({ bc: p.bc, name: p.name, tag: ' (ผู้ขายอื่น/ไม่ระบุ)' }); }
+    });
     if (cs.length < 3) {
-      ix = ix || pp30ProdIndex_();
       laCands_(ix, dr.supCode, it, 5).forEach(function(p) {
         if (cs.length < 3 && !cs.some(function(x) { return x.bc === p.bc; })) { cs.push({ bc: p.bc, name: p.name, tag: '' }); }
       });
