@@ -93,6 +93,45 @@ function laOtherCands_(ix, sup, it, n) {
   sc.sort(function(a, b) { return b.d - a.d; });
   return sc.slice(0, n).map(function(x) { return x.p; });
 }
+// ชื่อนี้คือร้านเราเอง (ชีต SHOPS) ไหม — เทียบหลวม เพราะ OCR อ่าน "ล่ง" เป็น "ส่ง" ได้ · คืนชื่อร้านตามชีต หรือ ''
+function laOwnShop_(cfg, name) {
+  var n = ocrNormCompany_(name);
+  if (!n || n.length < 3) { return ''; }
+  var g = pp30Grams_(n), best = '', bd = 0;
+  lineRecvShops_(cfg).forEach(function(s) {
+    var sn = ocrNormCompany_(s);
+    if (!sn) { return; }
+    var d = sn === n ? 1 : pp30Dice_(g, pp30Grams_(sn));
+    if (d > bd) { bd = d; best = s; }
+  });
+  return bd >= 0.7 ? best : '';
+}
+// หาผู้ขายจากชื่อที่คนพิมพ์ → [{s, d}] เรียงคะแนน (ชื่อที่พิมพ์อยู่ในชื่อทะเบียน = 0.8)
+function laFindSup_(q, idx) {
+  var qn = apOcrNorm_(q), g = pp30Grams_(qn), sc = [];
+  if (!qn) { return sc; }
+  idx.list.forEach(function(s) {
+    if (!s.norm) { return; }
+    var d = s.norm === qn ? 1 : pp30Dice_(g, pp30Grams_(s.norm));
+    if (qn.length >= 2 && s.norm.indexOf(qn) >= 0) { d = Math.max(d, 0.8); }
+    if (d >= 0.4) { sc.push({ s: s, d: d }); }
+  });
+  sc.sort(function(a, b) { return b.d - a.d; });
+  return sc.slice(0, 5);
+}
+// หาสินค้าจากชื่อที่คนพิมพ์ → สินค้าเรียงคะแนน
+function laFindProd_(ix, q, n) {
+  var g = pp30Grams_(q), qn = String(q || '').replace(/\s+/g, ''), sc = [];
+  ix.prods.forEach(function(p) {
+    if (!p.bc) { return; }
+    if (!p.gr) { p.gr = pp30Grams_(p.name); }
+    var d = pp30Dice_(g, p.gr);
+    if (qn.length >= 3 && p.name.replace(/\s+/g, '').indexOf(qn) >= 0) { d = Math.max(d, 0.7); }
+    if (d >= 0.35) { sc.push({ p: p, d: d }); }
+  });
+  sc.sort(function(a, b) { return b.d - a.d; });
+  return sc.slice(0, n).map(function(x) { return x.p; });
+}
 function laSupCands_(dr, supIdx, n) {
   var gb = pp30Grams_(apOcrNorm_(dr.supOcr)), sc = [];
   supIdx.list.forEach(function(s) { var d = pp30Dice_(gb, pp30Grams_(s.norm)); if (d >= 0.2) { sc.push({ s: s, d: d }); } });
@@ -326,11 +365,12 @@ function laNextQuestion_(cfg, dr, ix) {
         if (sc.length < 3 && !sc.some(function(x) { return x.code === s.code; })) { sc.push({ code: s.code, name: s.name }); }
       });
     }
-    T.push('❓ ผู้ขายในบิลนี้คือใคร?');
-    T.push('"' + (dr.supOcr || 'อ่านชื่อไม่ออก') + '"' + (dr.supTax ? ' เลขภาษี ' + dr.supTax : ''));
+    T.push('❓ ผู้ขายในบิล ' + (dr.invNo || dr.id) + ' คือใคร?');
+    if (!dr.supOcr && dr.supOwn) { T.push('ในบิลมีแต่ชื่อร้านเรา "' + dr.supOwn + '" (= ผู้ซื้อ) ไม่มีชื่อผู้ขาย'); }
+    else { T.push('"' + (dr.supOcr || 'อ่านชื่อไม่ออก') + '"' + (dr.supTax ? ' เลขภาษี ' + dr.supTax : '')); }
     if (sc.length) { T.push(''); sc.forEach(function(x, k) { T.push((k + 1) + '. ' + x.name + ' (' + x.code + ')' + (x.conf ? ' 🤖' + Math.round(x.conf * 100) + '%' : '')); }); }
     T.push('');
-    T.push('กดเลือกด้านล่าง ระบบจะจำชื่อนี้ไว้ (หรือพิมพ์ ผู้ขาย ' + dr.id + ' VEND-xxx)');
+    T.push((sc.length ? 'กดเลือกด้านล่าง หรือพิมพ์' : 'พิมพ์') + ': ผู้ขาย ' + dr.id + ' ตามด้วยชื่อร้าน');
     sc.forEach(function(x, k) { Q.push(laQr_((k + 1) + '. ' + x.name.replace(/^บ(ริษัท|\.)\s*/, ''), 'ผู้ขาย ' + dr.id + ' ' + x.code)); });
     Q.push(laQr_('ไม่มีในระบบ', 'ผู้ขาย ' + dr.id + ' 0'));
     return { type: 'text', text: T.join('\n'), quickReply: { items: Q } };
@@ -355,14 +395,16 @@ function laNextQuestion_(cfg, dr, ix) {
         if (cs.length < 3 && !cs.some(function(x) { return x.bc === p.bc; })) { cs.push({ bc: p.bc, name: p.name, tag: '' }); }
       });
     }
-    T.push('❓ รายการที่ ' + (i + 1) + '/' + items.length + (dr.supName ? ' · ' + dr.supName : ''));
+    T.push('❓ บิล ' + (dr.invNo || dr.id) + ' รายการที่ ' + (i + 1) + '/' + items.length + (dr.supName ? ' · ' + dr.supName : ''));
     T.push('"' + it.name + '"');
     T.push((it.qty || 0) + ' ' + (it.unit || '') + (it.price ? ' × ' + lineMoney_(it.price) : '') + (it.foc ? ' (ของแถม)' : ''));
     T.push('');
     T.push('คือสินค้าตัวไหนในระบบ?');
     cs.forEach(function(x, k) { T.push((k + 1) + '. ' + x.name + ' (' + x.bc + ')' + x.tag); });
+    if (!cs.length) { T.push('(ไม่พบสินค้าชื่อใกล้)'); }
     T.push('');
     T.push('กดแล้วระบบจำชื่อในบิลนี้ไว้ เดือนหน้าไม่ต้องถามอีก');
+    T.push('ไม่มีตัวที่ใช่ พิมพ์: เลือก ' + dr.id + ' ' + (i + 1) + ' ตามด้วยชื่อสินค้า');
     cs.forEach(function(x, k) { Q.push(laQr_((k + 1) + '. ' + x.name, 'เลือก ' + dr.id + ' ' + (i + 1) + ' ' + x.bc)); });
     Q.push(laQr_('ไม่มีในระบบ', 'เลือก ' + dr.id + ' ' + (i + 1) + ' 0'));
     return { type: 'text', text: T.join('\n'), quickReply: { items: Q } };
@@ -387,18 +429,20 @@ function laNextQuestion_(cfg, dr, ix) {
 // ── คำสั่งจากปุ่ม/พิมพ์ในไลน์ ────────────────────────────────────
 // คืน true = เป็นคำสั่งของระบบนี้ (จัดการแล้ว) · LINE ส่งซ้ำ (GAS ตอบ 302) → จำ message id กันทำซ้ำ
 function laCommand_(cfg, token, ev, text, staff) {
-  var m = String(text || '').trim().match(/^(เลือก|ผู้ขาย|ยืนยันราคา|ไม่เปลี่ยนราคา)\s+(LR-\d{6}-[A-Z0-9]{4})\s*(.*)$/);
-  if (!m) { return false; }
+  var t = String(text || '').trim();
+  var m = t.match(/^(เลือก|ผู้ขาย|ยืนยันราคา|ไม่เปลี่ยนราคา)\s+(LR-\d{6}-[A-Z0-9]{4})\s*(.*)$/);
+  var k = m ? null : t.match(/^(ถาม|คำถาม)(?:\s+(LR-\d{6}-[A-Z0-9]{4}))?$/);
+  if (!m && !k) { return false; }
   var uid = ev.source.userId || '', to = ev.source.groupId || ev.source.roomId || uid;
   var cache = CacheService.getScriptCache(), ck = 'LAC_' + ev.message.id;
   if (cache.get(ck)) { lineHookLog_(ev, 'ข้าม: LINE ส่งซ้ำ (ทำคำสั่งนี้แล้ว)'); return true; }
   cache.put(ck, '1', 21600);
   if (staff.indexOf(uid) < 0) { lineHookLog_(ev, 'ข้าม: คำสั่งจากคนนอกรายชื่อพนักงาน'); return true; }
   var out;
-  try { out = laDo_(cfg, m[1], m[2], m[3], ev); }
+  try { out = m ? laDo_(cfg, m[1], m[2], m[3], ev) : laAsk_(cfg, k[2] || ''); }
   catch (e) { out = { msgs: [lineText_('❌ ทำไม่สำเร็จ: ' + e)], log: 'ERROR ' + e }; }
   var rc = lineReplyOrPush_(token, ev.replyToken, to, out.msgs);
-  lineHookLog_(ev, m[1] + ' ' + m[2] + ' ' + m[3] + ' → ' + out.log + ' · ตอบ ' + rc);
+  lineHookLog_(ev, t.substring(0, 80) + ' → ' + out.log + ' · ตอบ ' + rc);
   return true;
 }
 function laDo_(cfg, cmd, id, arg, ev) {
@@ -426,13 +470,40 @@ function laDo_(cfg, cmd, id, arg, ev) {
       dr.supSkip = true;
       head.push('รับทราบ — ผู้ขายนี้ยังไม่มีในทะเบียน เพิ่มในหน้าผู้ขายแล้วเลือกตอนตรวจในหน้าเว็บ');
     } else {
-      var sc = null;
-      apOcrSupplierIndex_().list.forEach(function(x) { if (x.code === a[0]) { sc = x; } });
-      if (!sc) { return { msgs: [lineText_('ไม่พบผู้ขายรหัส ' + a[0])], log: 'ไม่พบผู้ขาย' }; }
+      var sc = null, idxS = apOcrSupplierIndex_(), q = String(arg || '').trim();
+      if (/^VEND-\d+$/i.test(a[0])) {
+        idxS.list.forEach(function(x) { if (x.code === a[0].toUpperCase()) { sc = x; } });
+        if (!sc) { return { msgs: [lineText_('ไม่พบผู้ขายรหัส ' + a[0])], log: 'ไม่พบผู้ขาย' }; }
+      } else if (a[0] === 'ใหม่') {
+        var nm = q.replace(/^ใหม่\s*/, '').trim();
+        if (nm.length < 2) { return { msgs: [lineText_('พิมพ์ชื่อด้วย เช่น ผู้ขาย ' + id + ' ใหม่ ร้านเจริญพาณิชย์')], log: 'ไม่มีชื่อ' }; }
+        var ex = laFindSup_(nm, idxS);
+        if (ex.length && ex[0].d >= 0.99) { sc = ex[0].s; }
+        else {
+          var ns = addNewSupplier({ name: nm, note: 'เพิ่มจากไลน์ ' + id });
+          if (!ns || ns.status !== 'success') { return { msgs: [lineText_('❌ เพิ่มผู้ขายไม่สำเร็จ: ' + (ns && ns.message))], log: 'เพิ่มผู้ขายไม่สำเร็จ' }; }
+          sc = { code: ns.code, name: nm, tax: '', credit: 0 };
+          head.push('➕ เพิ่มผู้ขายใหม่ ' + ns.code + ' ' + nm + ' (เติมเครดิต/บัญชีธนาคารได้ที่หน้าผู้ขาย)');
+        }
+      } else {
+        var fs = laFindSup_(q, idxS);
+        if (fs.length && fs[0].d >= 0.9 && (fs.length === 1 || fs[1].d < fs[0].d - 0.1)) { sc = fs[0].s; }
+        else {
+          var T2 = ['ผู้ขาย "' + q + '"' + (fs.length ? ' ใกล้เคียงในทะเบียน:' : ' ไม่มีในทะเบียน')], Q2 = [];
+          fs.forEach(function(x, j) {
+            T2.push((j + 1) + '. ' + x.s.name + ' (' + x.s.code + ')');
+            Q2.push(laQr_((j + 1) + '. ' + x.s.name.replace(/^บ(ริษัท|\.)\s*/, ''), 'ผู้ขาย ' + id + ' ' + x.s.code));
+          });
+          T2.push('');
+          T2.push((fs.length ? 'กดเลือก หรือ' : '') + 'กด ➕ เพิ่ม "' + q + '" เป็นผู้ขายใหม่');
+          Q2.push(laQr_('➕ เพิ่มใหม่', 'ผู้ขาย ' + id + ' ใหม่ ' + q));
+          return { msgs: [{ type: 'text', text: T2.join('\n'), quickReply: { items: Q2 } }], log: 'หาผู้ขาย "' + q + '" ' + fs.length + ' ตัว' };
+        }
+      }
       dr.supCode = sc.code; dr.supName = sc.name; dr.supHow = 'ยืนยัน'; dr.credit = sc.credit;
       if (dr.supOcr) { apSaveAlias(dr.supOcr, sc.code); }
       if (laFillTaxId_(sc, dr.supTax)) { head.push('ใส่เลขภาษี ' + dr.supTax + ' ให้ ' + sc.name + ' แล้ว'); }
-      head.unshift('✅ จำแล้ว: "' + (dr.supOcr || '?') + '" = ' + sc.name);
+      head.unshift(dr.supOcr ? '✅ จำแล้ว: "' + dr.supOcr + '" = ' + sc.name : '✅ ผู้ขายบิลนี้ = ' + sc.name);
       (dr.items || []).forEach(function(it) {
         if (it.sure) { return; }
         var mr = pp30MatchProd_(ix, sc.code, it.code, it.name, null);
@@ -449,7 +520,14 @@ function laDo_(cfg, cmd, id, arg, ev) {
       head.push('รับทราบ — "' + it.name + '" ยังไม่มีในรายการสินค้า เพิ่มสินค้าแล้วเลือกตอนตรวจในหน้าเว็บ');
     } else {
       var p = ix.bcMap[bc];
-      if (!p) { return { msgs: [lineText_('ไม่พบสินค้ารหัส ' + bc)], log: 'ไม่พบสินค้า' }; }
+      if (!p) {
+        var pq = a.slice(1).join(' ').trim(), fp = /\D/.test(pq) ? laFindProd_(ix, pq, 5) : [];
+        if (!fp.length) { return { msgs: [lineText_('ไม่พบสินค้า "' + pq + '" ลองพิมพ์ชื่อสั้นลง หรือกด ไม่มีในระบบ แล้วเพิ่มสินค้าในหน้าเว็บ')], log: 'ไม่พบสินค้า' }; }
+        var T3 = ['"' + it.name + '" — สินค้าที่ชื่อใกล้ "' + pq + '":'], Q3 = [];
+        fp.forEach(function(x, j) { T3.push((j + 1) + '. ' + x.name + ' (' + x.bc + ')'); Q3.push(laQr_((j + 1) + '. ' + x.name, 'เลือก ' + id + ' ' + (n + 1) + ' ' + x.bc)); });
+        Q3.push(laQr_('ไม่มีในระบบ', 'เลือก ' + id + ' ' + (n + 1) + ' 0'));
+        return { msgs: [{ type: 'text', text: T3.join('\n'), quickReply: { items: Q3 } }], log: 'หาสินค้า "' + pq + '" ' + fp.length + ' ตัว' };
+      }
       var key = ocrProdKey_('', it.name);
       dr.items.forEach(function(x) { if (!x.sure && ocrProdKey_('', x.name) === key) { laSetHit_(x, p, 'ยืนยัน'); } });
       ocrSaveProductAlias(dr.supCode || '', it.name, bc);
@@ -466,11 +544,68 @@ function laDo_(cfg, cmd, id, arg, ev) {
     body.push('');
     body.push('จับคู่แล้ว ' + dr.nMatched + '/' + dr.nItems + ' รายการ 👉 ตรวจแล้วกดบันทึก (เข้าคลัง + ตั้งเจ้าหนี้):');
     body.push(lineRecvUrl_(cfg, dr.id));
+    body.push('(บิลอื่นยังมีคำถามค้าง? พิมพ์ ถาม)');
   }
   var msgs = [lineText_(body.join('\n'))];
   if (q) { msgs.push(q); }
   return { msgs: msgs, log: head.join(' ').substring(0, 200) };
 }
+// พิมพ์ "ถาม" (หรือ "ถาม LR-…") → ส่งคำถามข้อที่ค้างอีกครั้ง (ปุ่มลัดหายเมื่อมีข้อความใหม่มาต่อ · LINE บนคอมไม่แสดงปุ่ม)
+function laAsk_(cfg, id) {
+  var sh = lineRecvSheet_();
+  if (sh.getLastRow() <= 1) { return { msgs: [lineText_('ไม่มีร่างรับสินค้า')], log: 'ไม่มีร่าง' }; }
+  var v = sh.getRange(2, 1, sh.getLastRow() - 1, H_LINE_RECV.length).getValues(), ix = null, first = null, wait = [], done = [];
+  for (var i = v.length - 1; i >= 0; i--) {
+    var o = lineRecvRowToObj_(v[i]);
+    if (id) {
+      if (o.id !== id) { continue; }
+      if (o.status !== LINE_RECV_ST_WAIT) { return { msgs: [lineText_('ร่าง ' + id + ' ' + o.status + ' แล้ว')], log: o.status }; }
+    } else if (o.status !== LINE_RECV_ST_WAIT || !o.v2) { continue; }   // ร่างรุ่นเก่า (ก่อน @263) ไม่ถาม — ตรวจในหน้าเว็บ
+    ix = ix || pp30ProdIndex_();
+    var q = laNextQuestion_(cfg, o, ix);
+    if (q) { wait.push(o); if (!first) { first = q; } } else { done.push(o); }
+  }
+  if (id && !first && !done.length) { return { msgs: [lineText_('ไม่พบร่าง ' + id)], log: 'ไม่พบร่าง' }; }
+  var T = [];
+  if (first) {
+    T.push('❓ บิลที่ยังมีคำถาม ' + wait.length + ' ใบ:');
+    wait.forEach(function(o, j) { T.push((j + 1) + '. ' + (o.invNo || o.id) + ' · ' + (o.supName || o.supOcr || o.supOwn || '?') + ' · ' + lineMoney_(o.total)); });
+    T.push('');
+    T.push('ถามทีละข้อ เริ่มที่ใบแรก 👇');
+  } else { T.push('✅ ไม่มีคำถามค้าง'); }
+  if (done.length) {
+    T.push('');
+    T.push('ตอบครบแล้ว รอกดบันทึกในหน้าเว็บ ' + done.length + ' ใบ:');
+    done.slice(0, 5).forEach(function(o) { T.push('• ' + (o.invNo || o.id) + ' ' + (o.supName || '') + ' ' + lineRecvUrl_(cfg, o.id)); });
+  }
+  var msgs = [lineText_(T.join('\n'))];
+  if (first) { msgs.push(first); }
+  return { msgs: msgs, log: 'ค้างคำถาม ' + wait.length + ' · รอบันทึก ' + done.length };
+}
+
+// ── รันใน Editor: ร่างที่ค้าง ซึ่ง OCR เอาชื่อร้านเรามาใส่ช่องผู้ขาย → ย้ายเป็นผู้ซื้อ + ตั้งกิจการ ──────
+function laFixOwnShopDrafts() {
+  var cfg = getConfig(), sh = lineRecvSheet_(), out = [];
+  if (sh.getLastRow() <= 1) { Logger.log('ไม่มีร่าง'); return; }
+  var v = sh.getRange(2, 1, sh.getLastRow() - 1, H_LINE_RECV.length).getValues();
+  v.forEach(function(r) {
+    var dr = lineRecvRowToObj_(r);
+    if (dr.status !== LINE_RECV_ST_WAIT || dr.supCode || !dr.supOcr || dr.supHow === 'เลขภาษีตรง') { return; }
+    var own = laOwnShop_(cfg, dr.supOcr);
+    if (!own || (dr.buyerName && laOwnShop_(cfg, dr.buyerName) !== own)) { return; }
+    dr.buyerName = dr.buyerName || dr.supOcr;
+    dr.supOwn = own; dr.supOcr = ''; dr.supTax = ''; dr.supSug = [];
+    dr.entity = lineRecvEntity_(cfg, dr.buyerName, dr.buyerTax) || own;
+    var w = String(dr.warn || '').split(' | ').filter(function(x) { return x && !/^ไม่พบผู้ขายในระบบ/.test(x); });
+    w.unshift('บิลไม่มีชื่อผู้ขาย ("' + own + '" ในบิลคือร้านเรา = ผู้ซื้อ)');
+    dr.warn = w.join(' | ');
+    laSaveDraft_(dr);
+    out.push(dr.id + ' ' + (dr.invNo || '') + ' → ผู้ซื้อ/กิจการ ' + dr.entity);
+  });
+  Logger.log(out.length ? out.join('\n') : 'ไม่มีร่างที่ต้องแก้');
+  return out;
+}
+
 // คนยืนยันผู้ขายแล้ว + ทะเบียนยังไม่มีเลขภาษี → ใส่ให้ (เลขนี้ต้องยังไม่เป็นของผู้ขายอื่น)
 function laFillTaxId_(sc, tax) {
   tax = String(tax || '').replace(/\D/g, '');

@@ -301,13 +301,20 @@ function lineRecvBuild_(cfg, d) {
   var supIdx = apOcrSupplierIndex_();
   var sName = String(d.supplierName || ''), sTax = String(d.supplierTaxId || '').replace(/\D/g, '');
   var sup = apOcrMatchSupplier_(sName, sTax, supIdx);
+  // OCR เอาชื่อร้านเรา (ผู้ซื้อ) มาใส่ช่องผู้ขาย — บิลบางร้านพิมพ์แต่ชื่อลูกค้า ผู้ขายมีแค่โลโก้
+  var supOwn = '', bName = String(d.buyerName || '');
+  if (sup.how !== 'เลขภาษีตรง') {
+    supOwn = laOwnShop_(cfg, sName);
+    if (supOwn && bName && laOwnShop_(cfg, bName) !== supOwn) { supOwn = ''; }   // ผู้ขาย/ผู้ซื้อเป็นร้านเราคนละร้าน = โอนระหว่างร้าน ไม่แตะ
+    if (supOwn) { bName = bName || sName; sName = ''; sTax = ''; sup = { code: '', name: '', how: 'ไม่พบ' }; }
+  }
   var credit = 0;
   for (var c = 0; c < supIdx.list.length; c++) { if (supIdx.list[c].code === sup.code) { credit = supIdx.list[c].credit; break; } }
   var ix = pp30ProdIndex_();
   var items = (d.items || []).map(function(it) { return lineRecvItem_(ix, sup.code, it); });
   return {
-    supOcr: sName, supTax: sTax, supCode: sup.code, supName: sup.name, supHow: sup.how, credit: credit,
-    buyerName: String(d.buyerName || ''), buyerTax: String(d.buyerTaxId || '').replace(/\D/g, ''),
+    supOcr: sName, supTax: sTax, supCode: sup.code, supName: sup.name, supHow: sup.how, credit: credit, supOwn: supOwn,
+    buyerName: bName, buyerTax: String(d.buyerTaxId || '').replace(/\D/g, ''),
     invNo: String(d.invoiceNo || ''), invDate: lineRecvDate_(d.invoiceDate), dueDate: lineRecvDate_(d.dueDate),
     subtotal: Number(d.subtotal) || 0, vat: Number(d.vatAmount) || 0, total: Number(d.totalAmount) || 0,
     items: items, note: d.pageNo ? 'หน้า ' + d.pageNo : ''
@@ -333,7 +340,7 @@ function lineRecvItem_(ix, supCode, it) {
 
 // รวมหน้าใหม่เข้าร่างเดิม (บิลหลายหน้า): ต่อรายการ · หัวบิลเติมช่องว่าง · ยอดรวมใช้หน้าที่ยอดมากสุด (หน้าสุดท้ายมักเป็นยอดรวมทั้งบิล)
 function lineRecvMerge_(a, b, msgId, fileId) {
-  ['supOcr', 'supTax', 'supCode', 'supName', 'supHow', 'buyerName', 'buyerTax', 'invNo', 'invDate', 'dueDate'].forEach(function(k) {
+  ['supOcr', 'supTax', 'supCode', 'supName', 'supHow', 'supOwn', 'buyerName', 'buyerTax', 'invNo', 'invDate', 'dueDate'].forEach(function(k) {
     if (!a[k] && b[k]) { a[k] = b[k]; }
   });
   if (!a.credit && b.credit) { a.credit = b.credit; }
@@ -362,7 +369,8 @@ function lineRecvFinish_(cfg, dr) {
   dr.nMatched = keep.filter(function(it) { return it.bc && it.sure; }).length;
 
   var w = [];
-  if (!dr.supCode) { w.push('ไม่พบผู้ขายในระบบ "' + (dr.supOcr || '?') + '"' + (dr.supTax ? ' เลขภาษี ' + dr.supTax : '')); }
+  if (!dr.supCode && dr.supOwn && !dr.supOcr) { w.push('บิลไม่มีชื่อผู้ขาย ("' + dr.supOwn + '" ในบิลคือร้านเรา = ผู้ซื้อ)'); }
+  else if (!dr.supCode) { w.push('ไม่พบผู้ขายในระบบ "' + (dr.supOcr || '?') + '"' + (dr.supTax ? ' เลขภาษี ' + dr.supTax : '')); }
   var sum = 0;
   keep.forEach(function(it) { sum += it.amount || (it.qty * it.price); });
   sum = r2_(sum);
@@ -414,6 +422,8 @@ function lineRecvEntity_(cfg, buyerName, buyerTax) {
       if (sn && sn.length >= 3 && (bn.indexOf(sn) >= 0 || sn.indexOf(bn) >= 0)) { return shops[i]; }
     }
   }
+  var near = laOwnShop_(cfg, buyerName);   // สะกดเพี้ยน เช่น กวงส่งเฮง = กวงล่งเฮง
+  if (near) { return near; }
   if (buyerTax && buyerTax === pp30KlhTax_()) {
     for (var j = 0; j < shops.length; j++) { if (/เค\s*แอล\s*เอช|klh/i.test(shops[j])) { return shops[j]; } }
   }
@@ -431,7 +441,8 @@ function lineRecvSummary_(cfg, dr, imageSet) {
   var L = [];
   L.push('📄 ร่างรับสินค้า ' + dr.id + (dr.pages > 1 ? ' (' + dr.pages + ' หน้า)' : '')
          + (imageSet && imageSet.total ? ' · รูป ' + (imageSet.index || '?') + '/' + imageSet.total : ''));
-  L.push('ผู้ขาย: ' + (dr.supCode ? dr.supName + ' ✅' + (dr.supHow === 'เลขภาษีตรง' ? '' : ' (' + dr.supHow + ')') : '❓ ' + (dr.supOcr || 'อ่านไม่ออก')));
+  L.push('ผู้ขาย: ' + (dr.supCode ? dr.supName + ' ✅' + (dr.supHow === 'เลขภาษีตรง' ? '' : ' (' + dr.supHow + ')')
+         : '❓ ' + (dr.supOcr || (dr.supOwn ? 'ไม่มีชื่อในบิล (' + dr.supOwn + ' = ร้านเรา ผู้ซื้อ)' : 'อ่านไม่ออก'))));
   L.push('บิล: ' + (dr.invNo || '-') + ' · ' + (dr.invDate ? lineThaiDate_(dr.invDate) : 'ไม่มีวันที่')
          + (dr.dueDate ? ' · ครบกำหนด ' + lineThaiDate_(dr.dueDate) + (dr.dueAuto ? ' (เครดิต ' + dr.credit + ' วัน)' : '') : ''));
   L.push('ยอด: ' + lineMoney_(dr.total) + ' บาท' + (dr.vat ? ' (VAT ' + lineMoney_(dr.vat) + ')' : ''));
@@ -469,7 +480,8 @@ function lineRecvObjToRow_(o) {
   var items = JSON.stringify(o.items || []);
   if (items.length > 48000) { items = JSON.stringify((o.items || []).map(function(it) { var c = {}; for (var k in it) { if (k !== 'alts') { c[k] = it[k]; } } return c; })); }
   var meta = JSON.stringify({ credit: o.credit || 0, dueAuto: !!o.dueAuto, pages: o.pages || 1, note: o.note || '',
-                             costLog: o.costLog || [], sellSug: o.sellSug || [], supSug: o.supSug || [], supSkip: !!o.supSkip });
+                             costLog: o.costLog || [], sellSug: o.sellSug || [], supSug: o.supSug || [], supSkip: !!o.supSkip,
+                             supOwn: o.supOwn || '' });
   return [o.id, o.at, o.uid || '', o.userName || '', o.msgIds || '', o.setId || '', o.fileIds || '', o.engine || '', o.status || '',
           o.supOcr || '', o.supTax || '', o.supCode || '', o.supName || '', o.supHow || '', o.buyerName || '',
           o.buyerTax || '', o.entity || '', o.invNo || '', o.invDate || '', o.dueDate || '',
@@ -489,7 +501,8 @@ function lineRecvRowToObj_(r) {
            nItems: Number(r[23]) || 0, nMatched: Number(r[24]) || 0, items: items, warn: String(r[26]),
            recvNo: String(r[27]), savedAt: r[28], credit: meta.credit || 0, dueAuto: !!meta.dueAuto,
            pages: meta.pages || 1, note: meta.note || '',
-           costLog: meta.costLog || [], sellSug: meta.sellSug || [], supSug: meta.supSug || [], supSkip: !!meta.supSkip };
+           costLog: meta.costLog || [], sellSug: meta.sellSug || [], supSug: meta.supSug || [], supSkip: !!meta.supSkip,
+           supOwn: meta.supOwn || '', v2: !!meta.costLog };   // v2 = ร่างที่สร้างหลังมีระบบถามในไลน์ (@263+)
 }
 // ต่อท้าย 1 ร่าง · ตั้งรูปแบบก่อนใส่ค่า (เลขบิล/วันที่เป็นข้อความ · เวลารับเป็นวันที่)
 function lineRecvAppend_(sh, o) {
