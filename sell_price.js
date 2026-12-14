@@ -82,7 +82,7 @@ function ocrApplySellPrices(list, ref) {
     });
     if (logs.length) {
       h.getRange(h.getLastRow() + 1, 1, logs.length, 10).setValues(logs);
-      pushLineGroup_('🏷️ เปลี่ยนป้ายราคา ' + logs.length + ' รายการ' + (ref ? ' (' + ref + ')' : '') + '\n' + lines.join('\n'));
+      spNotify_('🏷️ เปลี่ยนป้ายราคา ' + logs.length + ' รายการ' + (ref ? ' (' + ref + ')' : '') + '\n' + lines.join('\n'), ref);
     }
     lock.releaseLock();
     return { ok: true, n: logs.length };
@@ -111,4 +111,43 @@ function sellPriceSuggestFromHistory(barcodes) {
   });
   Logger.log(JSON.stringify(out));
   return out;
+}
+
+// แจ้งเปลี่ยนราคา: ห้องไลน์ (LINE_GROUP_ID) + แชต 1:1 ของเจ้าของ (ADMIN_LINE_ID) และคนที่ส่งรูปบิลนั้นเข้ามา (LINE_RECEIVE.USER_ID ตาม RECV_NO)
+function spNotify_(text, ref) {
+  pushLineGroup_(text);
+  try {
+    var cfg = getConfig(), token = cfg.LINE_CHANNEL_TOKEN;
+    if (!token) { return; }
+    var to = String(cfg.ADMIN_LINE_ID || '').split(/[,\s]+/);
+    if (ref) {
+      var lr = SpreadsheetApp.openById(SHEET_ID).getSheetByName('LINE_RECEIVE');
+      if (lr && lr.getLastRow() > 1) {
+        var v = lr.getDataRange().getValues(), hd = v[0], cU = hd.indexOf('USER_ID'), cR = hd.indexOf('RECV_NO');
+        for (var i = 1; i < v.length; i++) { if (cU >= 0 && cR >= 0 && String(v[i][cR]) === String(ref)) { to.push(String(v[i][cU])); } }
+      }
+    }
+    var seen = {};
+    to.forEach(function(u) {
+      u = String(u || '').trim();
+      if (!/^U[0-9a-f]{32}$/.test(u) || seen[u]) { return; }
+      seen[u] = 1;
+      if (lineMuted_()) { lineMuteLog_('เปลี่ยนราคา 1:1', text); return; }
+      lineApi_(token, '/v2/bot/message/push', { to: u, messages: [{ type: 'text', text: text }] });
+    });
+  } catch (e) { Logger.log('spNotify_ ' + e); }
+}
+
+// ── ผู้ใช้อนุมัติในแชต 14 ธ.ค. 69: ราคาส่งเอสทีมายองเนส ลัง 475 → 502 (ตามทุนบิลใหม่ 443.93) ──
+function sellPriceApplyApproved() {
+  var approved = [['ITEM-0621', 0, 502]];   // [รหัส, ปลีกใหม่ (0 = ไม่เปลี่ยน), ส่งใหม่]
+  var s = klhDataSheet_(), a = s.getRange(1, 1, s.getLastRow(), 1).getValues(), list = [];
+  approved.forEach(function(x) {
+    for (var i = 1; i < a.length; i++) {
+      if (String(a[i][0]).trim() === x[0]) { list.push({ row: i + 1, barcode: x[0], wNew: x[1], uNew: x[2] }); break; }
+    }
+  });
+  var r = ocrApplySellPrices(list, 'ตามทุนบิลเพียวสแควร์ 331718');
+  Logger.log(JSON.stringify(r));
+  return r;
 }
