@@ -191,3 +191,35 @@ function dataFixApproved20261214() {
   Logger.log(out.join('\n'));
   return out;
 }
+
+// ── ผู้ใช้อนุมัติในแชต 14 ธ.ค. 69 ("แน่นอน คุณต้องปรับเลย"): เพียวสแควร์ 3 ตัวที่ทุนขึ้นจากบิล ต.ค. 69 ──
+// ทุนจริง = ยอดชุด × 1.07 ÷ 120 ถุง (10 ลังแถม 2) · ราคาขาย = ราคาที่เครื่องขายคิดตอนนี้ × ทุนจริงใหม่ ÷ ทุนจริงเดิม (ปัดขึ้น)
+function pureSquareApply20261214() {
+  var plan = [
+    { bc: 'ITEM-0628', oldI: 607.48, I: 700.94, Z: 750,    AA: 75,    w: 79, u: 791, why: 'บิล 22 ต.ค. 69 ชุด 10แถม2 8,411.22 → 700.94/ลัง เฉลี่ยรวมแถม (ทุนเดิมไม่มีแถม) · ทุนจริง 650→750/ลัง' },
+    { bc: 'ITEM-0625', oldI: 700.94, I: 794.39, Z: 708.33, AA: 70.83, w: 80, u: 726, why: 'บิล 29 ต.ค. 69 ชุด 10แถม2 7,943.93 ÷ 10 ลังที่จ่าย (ฐานเดียวกับ 700.94 = 7,009.35÷10) · ทุนจริง 625→708.33/ลัง' },
+    { bc: 'ITEM-0624', oldI: 700.94, I: 934.58, Z: 833.33, AA: 83.33, w: 88, u: 863, why: 'บิล 22 ต.ค. 69 ชุด 10แถม2 9,345.79 ÷ 10 ลังที่จ่าย · ทุนจริง 666.67→833.33/ลัง' }
+  ];
+  var s = klhDataSheet_(), v = s.getRange(1, 1, s.getLastRow(), 27).getValues();
+  var h = ocrPriceHistSheet_(SpreadsheetApp.openById(SHEET_ID)), now = new Date(), out = [], sell = [], hist = [];
+  plan.forEach(function(p) {
+    for (var i = 1; i < v.length; i++) {
+      if (String(v[i][0]).trim() !== p.bc) { continue; }
+      var row = i + 1;
+      if (Math.abs(spNum_(v[i][8]) - p.oldI) > 0.01) { out.push(p.bc + ' ข้าม: ทุนตอนนี้ ' + v[i][8] + ' ไม่ใช่ ' + p.oldI); return; }
+      s.getRange(row, 9).setValue(p.I);
+      s.getRange(row, 25).setValue(now);
+      s.getRange(row, 26).setValue(laNumTxt_(v[i][25], p.Z));
+      s.getRange(row, 27).setValue(laNumTxt_(v[i][26], p.AA));
+      hist.push([now, p.bc, String(v[i][1]), String(v[i][8]), p.I.toFixed(2), '', '', Session.getActiveUser().getEmail(), 'KLH', 'ทุนซื้อ (I) ' + p.why]);
+      sell.push({ row: row, barcode: p.bc, wNew: p.w, uNew: p.u });
+      out.push(p.bc + ' ' + v[i][1] + ' ทุน ' + v[i][8] + '→' + p.I + ' · Z ' + v[i][25] + '→' + p.Z + ' · AA ' + v[i][26] + '→' + p.AA);
+      return;
+    }
+    out.push(p.bc + ' ไม่พบ');
+  });
+  if (hist.length) { h.getRange(h.getLastRow() + 1, 1, hist.length, 10).setValues(hist); }
+  if (sell.length) { out.push('ราคาขาย ' + JSON.stringify(ocrApplySellPrices(sell, 'ตาม % กำไรเดิม · บิลเพียวสแควร์ ต.ค. 69'))); }
+  Logger.log(out.join('\n'));
+  return out;
+}

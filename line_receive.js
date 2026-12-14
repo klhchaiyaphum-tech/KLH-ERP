@@ -1,7 +1,7 @@
 // ============================================================
 //  line_receive.js — ถ่ายรูปใบส่งของส่งเข้า LINE OA → ร่างรับสินค้า (ยังไม่ลงบัญชี)
 //
-//  1) พนักงานส่งรูปในแชต 1:1 กับ LINE OA (เฉพาะ userId ใน CONFIG.LINE_STAFF_IDS)
+//  1) พนักงานส่งรูปในแชต 1:1 กับ LINE OA หรือในกลุ่มรายงาน KLH (LINE_GROUP_ID) · เฉพาะ userId ใน LINE_STAFF_IDS/ADMIN_LINE_ID
 //  2) ระบบอ่านบิล (Gemini ค่าเริ่ม · CONFIG.LINE_OCR_ENGINE = gemini | claude | auto)
 //     จับคู่ผู้ขายด้วยเลขภาษีก่อน → สินค้า: จำไว้ / บาร์โค้ด / ชื่อคล้ายในสินค้าของผู้ขายเดียวกัน
 //  3) เก็บเป็น "ร่าง" ในชีต LINE_RECEIVE + ตอบกลับสรุป + ลิงก์ ?page=ocr&draft=…
@@ -96,6 +96,7 @@ function lineWebhook_(body) {
   if (!token) { Logger.log('lineWebhook_: ไม่พบ LINE_CHANNEL_TOKEN'); return; }
   var staff = lineStaffIds_(cfg);
   var inGroup = String(cfg.LINE_RECV_IN_GROUP || '') === '1';
+  var homeGroup = String(cfg.LINE_GROUP_ID || '');   // กลุ่มรายงาน KLH → พนักงานส่งรูปบิลในกลุ่มนี้ได้เลย
   for (var i = 0; i < evs.length; i++) {
     var ev = evs[i];
     try {
@@ -109,12 +110,16 @@ function lineWebhook_(body) {
             + (isStaff ? '\n\n✅ อยู่ในรายชื่อพนักงานแล้ว ส่งรูปใบส่งของในแชตนี้ได้เลย'
                        : '\n\nส่งให้เจ้าของร้านใส่ใน CONFIG → LINE_STAFF_IDS แล้วจะส่งรูปใบส่งของเข้าระบบได้'))]);
           lineHookLog_(ev, 'myid · ' + (isStaff ? 'เป็นพนักงาน' : 'ยังไม่อยู่ในรายชื่อ') + ' · ตอบกลับ HTTP ' + rc);
+          continue;
         }
+        laCommand_(cfg, token, ev, m.text, staff);   // ปุ่มตอบคำถาม/ยืนยันราคา (line_assist.js)
         continue;
       }
       if (m.type !== 'image') { continue; }
       if (staff.indexOf(uid) < 0) { lineHookLog_(ev, 'ข้าม: ไม่อยู่ใน LINE_STAFF_IDS/ADMIN_LINE_ID'); continue; }   // ลูกค้าส่งรูป (เช่นสลิป) → ไม่ยุ่ง
-      if (ev.source.type !== 'user' && !inGroup) { lineHookLog_(ev, 'ข้าม: ส่งในกลุ่ม (เปิดด้วย LINE_RECV_IN_GROUP=1)'); continue; }
+      if (ev.source.type !== 'user' && !inGroup && !(homeGroup && ev.source.groupId === homeGroup)) {
+        lineHookLog_(ev, 'ข้าม: ส่งในกลุ่มอื่น (เปิดทุกกลุ่มด้วย LINE_RECV_IN_GROUP=1)'); continue;
+      }
       lineHookLog_(ev, lineRecvImage_(cfg, token, ev) || 'ไม่ทราบผล');
     } catch (e) {
       Logger.log('lineWebhook_ ' + e + ' ' + (e.stack || ''));
@@ -129,6 +134,9 @@ function lineRecvImage_(cfg, token, ev) {
   var setId = (m.imageSet && m.imageSet.id) ? String(m.imageSet.id) : '';
   var sh = lineRecvSheet_();
   if (lineRecvFindRow_(sh, 4, m.id)) { return 'ข้าม: LINE ส่งซ้ำ (มีร่างแล้ว)'; }   // redelivery
+  var busy = CacheService.getScriptCache();
+  if (busy.get('LRI_' + m.id)) { return 'ข้าม: LINE ส่งซ้ำ (กำลังอ่านรูปนี้อยู่)'; }
+  busy.put('LRI_' + m.id, '1', 900);
   if (ev.source.type === 'user') { lineLoading_(token, uid); }
 
   // 1) ดึงรูปจาก LINE
@@ -168,6 +176,8 @@ function lineRecvImage_(cfg, token, ev) {
 
   // 4) จับคู่ + บันทึกร่าง (รูปหลายใบที่ส่งพร้อมกัน = บิลเดียวหลายหน้า → รวมร่างเดียว)
   var page = lineRecvBuild_(cfg, d);
+  var aiNote = '';
+  try { aiNote = laAiMatch_(cfg, page); } catch (eAi) { aiNote = 'AI ' + eAi; }   // จับคู่ไม่ได้ → ให้ Claude ช่วยเลือก
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   var draft;
@@ -187,10 +197,17 @@ function lineRecvImage_(cfg, token, ev) {
     }
   } finally { lock.releaseLock(); }
 
-  // 5) ตอบกลับสรุป
-  var rc = lineReplyOrPush_(token, ev.replyToken, to, [lineText_(lineRecvSummary_(cfg, draft, m.imageSet))]);
+  // 5) ทุนในบิลเปลี่ยน → ปรับทุนในระบบเลย + คิดราคาขายแนะนำ (line_assist.js)
+  var cost = { n: 0 };
+  try { cost = laAutoCost_(cfg, draft); laSaveDraft_(draft); } catch (eC) { Logger.log('laAutoCost_ ' + eC); }
+
+  // 6) ตอบกลับสรุป + คำถามข้อแรก (ปุ่มกด)
+  var msgs = [lineText_(lineRecvSummary_(cfg, draft, m.imageSet))], q = null;
+  try { q = laNextQuestion_(cfg, draft); } catch (eQ) { Logger.log('laNextQuestion_ ' + eQ); }
+  if (q) { msgs.push(q); laSaveDraft_(draft); }
+  var rc = lineReplyOrPush_(token, ev.replyToken, to, msgs);
   return draft.id + (exRow ? ' (รวมหน้า)' : '') + ' · ' + (draft.supName || draft.supOcr || '?') + ' ' + (draft.invNo || '') + ' · '
-       + draft.nMatched + '/' + draft.nItems + ' รายการ · ' + o.engine + ' · ตอบ HTTP ' + rc;
+       + draft.nMatched + '/' + draft.nItems + ' รายการ · ' + o.engine + (aiNote ? ' · ' + aiNote : '') + ' · ปรับทุน ' + cost.n + ' · ตอบ HTTP ' + rc;
 }
 
 function lineRecvNewId_(d) {
@@ -419,7 +436,9 @@ function lineRecvSummary_(cfg, dr, imageSet) {
          + (dr.dueDate ? ' · ครบกำหนด ' + lineThaiDate_(dr.dueDate) + (dr.dueAuto ? ' (เครดิต ' + dr.credit + ' วัน)' : '') : ''));
   L.push('ยอด: ' + lineMoney_(dr.total) + ' บาท' + (dr.vat ? ' (VAT ' + lineMoney_(dr.vat) + ')' : ''));
   L.push('สินค้า ' + dr.nItems + ' รายการ · จับคู่ได้ ' + dr.nMatched + (dr.nItems > dr.nMatched ? ' · ต้องเลือกเอง ' + (dr.nItems - dr.nMatched) : ''));
-  var ch = (dr.items || []).filter(function(it) { return it.sure && it.diff !== '' && it.diff !== undefined && Math.abs(Number(it.diff)) >= 0.5; });
+  var cl = laCostLines_(dr, 0);
+  cl.forEach(function(x) { L.push(x); });
+  var ch = cl.length ? [] : (dr.items || []).filter(function(it) { return it.sure && !it.costDone && it.diff !== '' && it.diff !== undefined && Math.abs(Number(it.diff)) >= 0.5; });
   if (ch.length) {
     L.push('📈 ราคาทุนเปลี่ยน ' + ch.length + ' รายการ:');
     ch.slice(0, 6).forEach(function(it) {
@@ -433,7 +452,11 @@ function lineRecvSummary_(cfg, dr, imageSet) {
   L.push('');
   L.push('👉 ตรวจ แก้ แล้วกดบันทึก:');
   L.push(lineRecvUrl_(cfg, dr.id));
-  L.push('(ยังไม่เข้าคลัง/เจ้าหนี้/ราคา จนกว่าจะกดบันทึก)');
+  var nq = (dr.items || []).filter(function(it) { return !it.sure && !it.skip; }).length + (dr.supCode || dr.supSkip ? 0 : 1);
+  var ns = (dr.sellSug || []).filter(function(x) { return !x.done; }).length;
+  L.push('(ยังไม่เข้าคลัง/เจ้าหนี้ จนกว่าจะกดบันทึก' + ((dr.costLog || []).length ? ' · ทุนในระบบปรับตามบิลแล้ว' : '') + ')');
+  if (nq) { L.push('❓ มีคำถาม ' + nq + ' ข้อ — ตอบด้วยปุ่มด้านล่าง'); }
+  else if (ns) { L.push('🏷️ มีราคาขายแนะนำ ' + ns + ' รายการ — กดยืนยันด้านล่าง'); }
   return L.join('\n');
 }
 function lineThaiDate_(s) {
@@ -445,7 +468,8 @@ function lineThaiDate_(s) {
 function lineRecvObjToRow_(o) {
   var items = JSON.stringify(o.items || []);
   if (items.length > 48000) { items = JSON.stringify((o.items || []).map(function(it) { var c = {}; for (var k in it) { if (k !== 'alts') { c[k] = it[k]; } } return c; })); }
-  var meta = JSON.stringify({ credit: o.credit || 0, dueAuto: !!o.dueAuto, pages: o.pages || 1, note: o.note || '' });
+  var meta = JSON.stringify({ credit: o.credit || 0, dueAuto: !!o.dueAuto, pages: o.pages || 1, note: o.note || '',
+                             costLog: o.costLog || [], sellSug: o.sellSug || [], supSug: o.supSug || [], supSkip: !!o.supSkip });
   return [o.id, o.at, o.uid || '', o.userName || '', o.msgIds || '', o.setId || '', o.fileIds || '', o.engine || '', o.status || '',
           o.supOcr || '', o.supTax || '', o.supCode || '', o.supName || '', o.supHow || '', o.buyerName || '',
           o.buyerTax || '', o.entity || '', o.invNo || '', o.invDate || '', o.dueDate || '',
@@ -464,7 +488,8 @@ function lineRecvRowToObj_(r) {
            subtotal: Number(r[20]) || 0, vat: Number(r[21]) || 0, total: Number(r[22]) || 0,
            nItems: Number(r[23]) || 0, nMatched: Number(r[24]) || 0, items: items, warn: String(r[26]),
            recvNo: String(r[27]), savedAt: r[28], credit: meta.credit || 0, dueAuto: !!meta.dueAuto,
-           pages: meta.pages || 1, note: meta.note || '' };
+           pages: meta.pages || 1, note: meta.note || '',
+           costLog: meta.costLog || [], sellSug: meta.sellSug || [], supSug: meta.supSug || [], supSkip: !!meta.supSkip };
 }
 // ต่อท้าย 1 ร่าง · ตั้งรูปแบบก่อนใส่ค่า (เลขบิล/วันที่เป็นข้อความ · เวลารับเป็นวันที่)
 function lineRecvAppend_(sh, o) {
@@ -536,9 +561,12 @@ function lineRecvCancel(id, reason) {
     var g = lineRecvGetRow_(String(id || ''));
     if (!g) { return { ok: false, msg: 'ไม่พบร่าง' }; }
     if (g.o.status === LINE_RECV_ST_DONE) { return { ok: false, msg: 'ร่างนี้บันทึกแล้ว (' + g.o.recvNo + ') ยกเลิกไม่ได้' }; }
+    var back = 0;
+    try { back = laRevertCost_(g.o); if (back) { laSaveDraft_(g.o); } } catch (eR) { Logger.log('laRevertCost_ ' + eR); }
     g.sh.getRange(g.row, 9).setValue(LINE_RECV_ST_CANCEL);
-    g.sh.getRange(g.row, 27).setValue((g.o.warn ? g.o.warn + ' | ' : '') + 'ยกเลิก: ' + String(reason || '') + ' ' + lineRecvNow_('dd/MM HH:mm'));
-    return { ok: true };
+    g.sh.getRange(g.row, 27).setValue((g.o.warn ? g.o.warn + ' | ' : '') + 'ยกเลิก: ' + String(reason || '') + ' ' + lineRecvNow_('dd/MM HH:mm')
+                                      + (back ? ' · ย้อนทุน ' + back + ' รายการ' : ''));
+    return { ok: true, reverted: back };
   } catch (e) { return { ok: false, msg: String(e) }; }
 }
 // saveInvoice เรียก: ก่อนบันทึก (กันบันทึกซ้ำ) → คืนข้อความผิดพลาด หรือ ''

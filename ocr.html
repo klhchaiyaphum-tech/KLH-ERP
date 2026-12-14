@@ -1579,6 +1579,7 @@ function cancelLineDraft(id) {
     if (!a.isConfirmed) return;
     google.script.run.withSuccessHandler(function(r) {
       if (!r || !r.ok) { Swal.fire('ไม่สำเร็จ', (r && r.msg) || '', 'error'); return; }
+      if (r.reverted) Swal.fire('ยกเลิกแล้ว', 'ทุนที่ปรับจากบิลนี้ย้อนกลับ ' + r.reverted + ' รายการ', 'info');
       loadLineDrafts();
     }).withFailureHandler(function(e) { Swal.fire('Error', '' + e, 'error'); }).lineRecvCancel(id, a.value || '');
   });
